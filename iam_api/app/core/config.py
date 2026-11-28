@@ -128,17 +128,21 @@ class Settings(BaseSettings):
 
     def postgres_conninfo(self) -> str:
         """Return a libpq connection string. Contains the password: never log it."""
-        parts = {
-            "host": self.postgres_host,
-            "port": str(self.postgres_port),
-            "dbname": self.postgres_db,
-            "user": self.postgres_user,
-            "password": self.postgres_password.get_secret_value(),
-            "sslmode": self.postgres_sslmode,
-            "connect_timeout": str(max(1, round(self.db_connect_timeout_seconds))),
-            "application_name": "central-iam-api",
-        }
-        return " ".join(f"{key}={_quote_conninfo(value)}" for key, value in parts.items())
+        return build_conninfo(
+            host=self.postgres_host,
+            port=self.postgres_port,
+            dbname=self.postgres_db,
+            user=self.postgres_user,
+            password=self.postgres_password.get_secret_value(),
+            sslmode=self.postgres_sslmode,
+            connect_timeout=max(1, round(self.db_connect_timeout_seconds)),
+            application_name="central-iam-api",
+        )
+
+
+def build_conninfo(**parts: str | int) -> str:
+    """Build a libpq connection string with every value quoted."""
+    return " ".join(f"{key}={_quote_conninfo(str(value))}" for key, value in parts.items())
 
 
 def _quote_conninfo(value: str) -> str:

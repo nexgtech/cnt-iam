@@ -18,10 +18,11 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Final
+from typing import Annotated, Final
 from uuid import UUID
 
-from fastapi import Request
+from fastapi import Request, Security
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.types.json import Jsonb
 
 from app.core.database import Database
@@ -318,12 +319,25 @@ def _denial_reason(row: object) -> str | None:
     return None
 
 
+_BEARER_SCHEME = HTTPBearer(
+    auto_error=False,
+    scheme_name="CentralIamAccessToken",
+    description="Central IAM access token (RS256, typ at+jwt) for the admin audience.",
+)
+
+
 def require_admin(
     capability: Capability, *, high_impact: bool = False
 ) -> Callable[[Request], Awaitable[AdminPrincipal]]:
     """FastAPI dependency factory: ``Annotated[AdminPrincipal, Depends(require_admin(...))]``."""
 
-    async def dependency(request: Request) -> AdminPrincipal:
+    async def dependency(
+        request: Request,
+        _: Annotated[HTTPAuthorizationCredentials | None, Security(_BEARER_SCHEME)] = None,
+    ) -> AdminPrincipal:
+        # The Security() parameter only declares the scheme in OpenAPI (Swagger's
+        # "Authorize" button). Parsing stays in AdminAuthorizer, which also rejects
+        # duplicate Authorization headers.
         authorizer: AdminAuthorizer = request.app.state.admin_authorizer
         return await authorizer.authorize(
             request.headers.getlist("authorization"), capability, high_impact=high_impact

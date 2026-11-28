@@ -11,4 +11,6 @@ paths = [
   '''(^|/)\.(mypy|ruff|pytest)_cache/''',
   '''(^|/)htmlcov/''',
   '''(^|/)uv\.lock$''',
+  # Local dev-signer private key (ADR-035): git-ignored, trusted only with ENVIRONMENT=local.
+  '''(^|/)\.dev-keys/''',
 ]

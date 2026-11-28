@@ -239,7 +239,11 @@ Tenant policy may shorten but never lengthen platform maximums. Clients cannot r
   - `AUDITOR`: read-only audit.
   - No role can assign itself; assignment changes require `PLATFORM_ADMIN` + `SECURITY_ADMIN` separation per SDD §13.3.
 - **Step-up.** All admin access requires assurance ≥ `MFA`. High-impact operations require `auth_time` within the last 15 minutes. These are key compromise response, IdP trust changes, platform-admin assignment changes, tenant suspension and tenant-wide revocation.
-- **Bootstrap.** A one-time Kubernetes Job (`central-iam bootstrap`) creates the platform tenant, its IdP record, the first administrator's principal, external identity (platform `tid` + `oid`), membership and assignments. It is audited with `actor_type = SYSTEM` and `actor_reference = bootstrap:<release>`. It refuses to run if any active platform-admin assignment exists. A second administrator must be added through the admin API before go-live.
+- **Bootstrap.** A one-time Kubernetes Job (`python -m app.ops.bootstrap`) creates, in one transaction, the platform tenant, its tenant policy, its Entra IdP record, and for each initial administrator a principal, external identity (platform `tid` + `oid`), membership and role assignments.
+  - It runs as `central_iam_migrator`, the only role allowed to record `SYSTEM` audit actors. Every created object is audited with `actor_reference = bootstrap:<release>`.
+  - It refuses to run if a platform tenant or any active platform-admin assignment exists.
+  - **Outside local it requires at least two different administrators, with `PLATFORM_ADMIN` and `SECURITY_ADMIN` held by different people.** An assignment needs an approver other than its proposer and its recipient, so with a single bootstrapped admin no second admin could ever be approved. Locally, one admin is allowed.
+  - *Amended during Sprint 1:* the original text created one admin and added the second through the admin API. That deadlocks under the approval rule, so the bootstrap now creates the initial set directly.
 
 ### ADR-030 — Per-application user assignment
 

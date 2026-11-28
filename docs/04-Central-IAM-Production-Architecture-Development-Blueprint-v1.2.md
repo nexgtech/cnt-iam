@@ -991,7 +991,7 @@ For MVP (ADR-029, SDD §13):
 - Fixed roles `PLATFORM_ADMIN`, `SECURITY_ADMIN` and `AUDITOR` follow the permission matrix in SDD §13.3. There is no self-assignment, and assignment changes need a proposer and a different approver.
 - The admin API is a registered resource. Every request re-checks the assignment online.
 - All admin access requires assurance ≥ `MFA`. High-impact operations require `auth_time` within 15 minutes.
-- The first administrator is created by the one-time `central-iam bootstrap` job. A second administrator is required before go-live.
+- The initial administrators are created by the one-time bootstrap job (`python -m app.ops.bootstrap`). Outside local it requires at least two people, with `PLATFORM_ADMIN` and `SECURITY_ADMIN` held by different administrators (ADR-029).
 - Do not introduce `SUPER_ADMIN` as an undocumented universal bypass role.
 - Audit all administrative actions.
 
@@ -1325,7 +1325,7 @@ Acceptance criteria:
 
 Deliverables:
 
-- `central-iam bootstrap` job: platform tenant and first administrator (ADR-029).
+- Bootstrap job (`python -m app.ops.bootstrap`): platform tenant, policy, IdP and initial administrators, at least two outside local (ADR-029).
 - Admin API authentication: Central IAM access token for the admin audience (dev-signed until Sprint 3), with the online assignment check and fixed role matrix.
 - Tenant, domain (with verification) and policy CRUD (membership mode, guests, assurance, lifetimes).
 - IdP configuration CRUD (`tid`, issuer, authority, assurance context map).

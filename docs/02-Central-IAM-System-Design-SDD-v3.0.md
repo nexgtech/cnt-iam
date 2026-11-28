@@ -988,10 +988,10 @@ Tenant-delegated administration is deferred from MVP. Until a separately approve
 - **Admin API resource.** The admin API is a registered resource with audience `https://<iam-host>/iam/api` and scopes `admin.read`, `admin.write` and `audit.read`. Admin API requests carry Central IAM access tokens for that audience.
 - **Online check.** Every admin request validates the token, then re-checks the assignment and role in the database. A revoked assignment takes effect on the next request.
 - **Assurance.** All admin access requires assurance ≥ `MFA`; the platform directory should require phishing-resistant MFA through Conditional Access. High-impact operations require `auth_time` within 15 minutes; otherwise the API returns a step-up error and the console re-authenticates with `max_age=900`. High-impact operations are key compromise response, IdP trust changes, platform-admin assignment changes, tenant suspension/retirement and tenant-wide revocation.
-- **Bootstrap.** A one-time Kubernetes Job (`central-iam bootstrap`) creates the platform tenant, its IdP record, and the first administrator's principal, external identity (platform `tid` + `oid`), membership and assignments.
-  - It is audited as `actor_type = SYSTEM`, `actor_reference = bootstrap:<release>`.
-  - It refuses to run if any active platform-admin assignment exists.
-  - A second administrator must be assigned through the admin API before go-live.
+- **Bootstrap.** A one-time Kubernetes Job (`python -m app.ops.bootstrap`) creates, in one transaction, the platform tenant, its tenant policy, its Entra IdP record, and for each initial administrator a principal, external identity (platform `tid` + `oid`), membership and role assignments.
+  - It runs as `central_iam_migrator`, the only role allowed to record `SYSTEM` audit actors. Every created object is audited with `actor_reference = bootstrap:<release>`.
+  - It refuses to run if a platform tenant or any active platform-admin assignment exists.
+  - **Outside local it requires at least two different administrators, with `PLATFORM_ADMIN` and `SECURITY_ADMIN` held by different people.** An assignment needs an approver other than its proposer and its recipient, so with a single bootstrapped admin no second admin could ever be approved. Locally, one admin is allowed.
 - Every privileged action is audited.
 
 ### 13.3 Platform roles

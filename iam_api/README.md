@@ -55,6 +55,25 @@ A CI pipeline should run exactly this script.
 
 On Colima, the integration tests set `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock` automatically.
 
+## Platform bootstrap (once per environment)
+
+The bootstrap creates the platform tenant, its Entra IdP record and the initial platform administrators (ADR-029). Locally:
+
+```sh
+iam_api/scripts/bootstrap.sh \
+  --entra-tenant-id <platform Entra directory (tenant) ID> \
+  --admin <your Entra object ID>:PLATFORM_ADMIN,SECURITY_ADMIN:"Your Name"
+```
+
+- It prints the `platform_tenant_id` and each admin's `principal_id` as JSON. Use the `principal_id` with `dev_token.sh mint --sub`.
+- `--admin` takes `OID[:ROLES][:NAME]` and can be repeated. Roles default to `PLATFORM_ADMIN,SECURITY_ADMIN`.
+- Outside local, at least two people are required, with `PLATFORM_ADMIN` and `SECURITY_ADMIN` held by different administrators.
+- `--assurance-context c1=MFA` maps a Conditional Access authentication context for the platform directory (ADR-022).
+- It refuses to run a second time.
+- The wrapper enables the `central_iam_migrator` login with a random one-time password and disables it again on exit. Other environments run `python -m app.ops.bootstrap` as a Kubernetes Job, with migrator credentials from their secret store.
+
+Where to find the IDs: Entra admin center → **Overview** gives the directory (tenant) ID; **Users** → *you* gives your **Object ID**.
+
 ## Admin API (local)
 
 Admin endpoints live under `/iam/api/v1/admin`. Each one needs a Central IAM access token for the admin audience, MFA-level assurance, and an active platform-admin assignment, which is re-checked against the database on every request (ADR-029). Until the token service exists, use the **local-only dev signer** (ADR-035):
