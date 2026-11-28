@@ -19,6 +19,7 @@ def make_settings(**overrides: Any) -> Settings:
         "redis_url": SecretStr("redis://127.0.0.1:1/0"),
         "db_connect_timeout_seconds": 1.0,
         "redis_timeout_seconds": 0.5,
+        "iam_issuer": "http://localhost:8000/iam",
     }
     values.update(overrides)
     return Settings(**values)

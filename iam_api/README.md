@@ -55,6 +55,18 @@ A CI pipeline should run exactly this script.
 
 On Colima, the integration tests set `TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE=/var/run/docker.sock` automatically.
 
+## Admin API (local)
+
+Admin endpoints live under `/iam/api/v1/admin`. Each one needs a Central IAM access token for the admin audience, MFA-level assurance, and an active platform-admin assignment, which is re-checked against the database on every request (ADR-029). Until the token service exists, use the **local-only dev signer** (ADR-035):
+
+```sh
+iam_api/scripts/dev_token.sh keygen                        # once: dev key, public half registered
+TOKEN=$(iam_api/scripts/dev_token.sh mint --sub <principal-uuid>)
+curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/iam/api/v1/admin/me
+```
+
+`mint` options: `--scope`, `--acr` (`mfa` by default), `--auth-age` (seconds since authentication; high-impact operations need ≤ 900), `--lifetime` (≤ 900) and `--tenant` (defaults to the platform tenant). The principal must already be a platform admin; the bootstrap job creates the first one. The private key stays in git-ignored `iam_api/.dev-keys/`. The tool refuses to run outside `ENVIRONMENT=local`, and the service ignores `dev-local:` keys anywhere else.
+
 ## Run with PostgreSQL and Redis
 
 From the repository root:

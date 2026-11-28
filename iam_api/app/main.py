@@ -8,7 +8,7 @@ import psycopg
 from fastapi import FastAPI
 from psycopg_pool import PoolTimeout
 
-from app.api import health
+from app.api import admin, health
 from app.core.cache import Cache
 from app.core.config import Settings, get_settings
 from app.core.database import Database
@@ -17,6 +17,9 @@ from app.core.logging import configure_logging
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.middleware.unhandled_errors import UnhandledErrorMiddleware
+from app.security.admin import AdminAuthorizer
+from app.security.keys import DatabaseKeyResolver
+from app.security.tokens import AccessTokenValidator
 
 logger = logging.getLogger(__name__)
 
@@ -77,8 +80,17 @@ def create_app(
     app.state.cache = redis_cache
     app.state.readiness_probes = (db, redis_cache)
 
+    keys = DatabaseKeyResolver(db, trust_dev_keys=settings.trust_dev_signing_keys)
+    app.state.admin_authorizer = AdminAuthorizer(
+        database=db,
+        validator=AccessTokenValidator(
+            issuer=settings.iam_issuer, audience=settings.admin_api_audience, keys=keys
+        ),
+    )
+
     install_error_handlers(app)
     app.include_router(health.router)
+    app.include_router(admin.router)
 
     # Added innermost first; the last one added is the outermost.
     app.add_middleware(UnhandledErrorMiddleware)

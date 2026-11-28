@@ -17,6 +17,7 @@ from tests.conftest import make_settings
 DEPLOYED: dict[str, object] = {
     "postgres_sslmode": "verify-full",
     "redis_url": SecretStr("rediss://cache.internal:6380/0"),
+    "iam_issuer": "https://iam.example.com/iam",
 }
 
 

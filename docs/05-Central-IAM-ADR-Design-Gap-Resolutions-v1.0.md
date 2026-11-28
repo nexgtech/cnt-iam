@@ -56,6 +56,7 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 | ADR-032 | Discovery, issuer and authorization-response conventions | Accepted |
 | ADR-033 | Explicitly deferred protocol hardening (DPoP, PAR, JAR, `offline_access`, user consent) | Accepted |
 | ADR-034 | Single delivery roadmap (Blueprint) and single ADR register (this document) | Accepted |
+| ADR-035 | Local-only development signer for admin tokens until the token service exists (Sprint 1–2) | Accepted |
 
 ---
 
@@ -292,6 +293,20 @@ Tenant policy may shorten but never lengthen platform maximums. Clients cannot r
 ### ADR-034 — Single roadmap and single register
 
 The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's delivery phases and the SDD's implementation roadmap now refer to it. This document is the only ADR register.
+
+### ADR-035 — Local-only development signer (Sprint 1–2)
+
+**Context.** The admin API (Sprint 1) needs Central IAM access tokens, but the token service with Vault signing arrives in Sprint 3.
+
+**Decision.**
+- The service validates admin tokens through the production path only: `AccessTokenValidator` with keys from `central_iam.signing_keys` (status `PUBLISHED`/`ACTIVE`/`RETIRING`, RS256, RSA ≥ 3072). There is no development code path in `app/`.
+- A separate CLI, `iam_api/devtools/dev_token.py`, which is not in the `app` package or the image:
+  - generates an RSA-3072 key, keeps the private key in git-ignored `.dev-keys/` (mode 0600), and registers only the public JWK with `key_reference = 'dev-local:<kid>'`;
+  - mints short-lived `at+jwt` admin tokens with that key.
+- Keys with the `dev-local:` prefix are trusted **only** when `ENVIRONMENT=local`; elsewhere the resolver ignores them and logs a warning. The CLI refuses to run outside local, and refuses to replace an ACTIVE key that isn't a dev key.
+- JWT library: PyJWT (`pyjwt[crypto]`), **provisional** until the Sprint 1 library review (ADR register §3). Validation is limited to a small, tested wrapper (`app/security/tokens.py`), so replacing the library is contained.
+
+**Consequences.** Sprint 3 replaces the CLI with the token service and Vault keys, and no admin API code changes. The `dev-local:` rule must stay until the CLI is removed.
 
 ---
 

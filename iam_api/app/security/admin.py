@@ -1,0 +1,332 @@
+"""Platform administration authorization (ADR-029, SDD §13.2-13.3).
+
+Every admin request needs, in order:
+
+1. A valid Central IAM access token for the admin audience (``<issuer>/api``).
+2. The scope for the capability (``admin.read``, ``admin.write`` or ``audit.read``).
+3. Assurance of at least ``MFA``; for high-impact operations an ``auth_time``
+   within the last 15 minutes (step-up per RFC 9470 otherwise).
+4. An online database check, on every request: the token's tenant is the
+   platform tenant and is active, the principal is active, it holds an active
+   platform-tenant membership, and it has an active, unexpired assignment of a
+   role the capability permits. Tokens alone never authorize administration,
+   so revoking an assignment takes effect on the next request.
+"""
+
+import logging
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Final
+from uuid import UUID
+
+from fastapi import Request
+from psycopg.types.json import Jsonb
+
+from app.core.database import Database
+from app.core.errors import ApiError
+from app.security.assurance import AssuranceLevel
+from app.security.tokens import AccessTokenClaims, AccessTokenValidator, InvalidTokenError
+
+logger = logging.getLogger(__name__)
+
+PLATFORM_TENANT_KEY: Final = "platform"
+HIGH_IMPACT_MAX_AGE_SECONDS: Final = 900
+MIN_ADMIN_ASSURANCE: Final = AssuranceLevel.MFA
+
+
+class AdminRole(StrEnum):
+    """Fixed platform roles. There is deliberately no SUPER_ADMIN."""
+
+    PLATFORM_ADMIN = "PLATFORM_ADMIN"
+    SECURITY_ADMIN = "SECURITY_ADMIN"
+    AUDITOR = "AUDITOR"
+
+
+class Capability(StrEnum):
+    """Administrative operations, grouped as in the SDD §13.3 role matrix."""
+
+    SELF_READ = "self.read"
+    TENANT_READ = "tenant.read"
+    TENANT_WRITE = "tenant.write"
+    APPLICATION_READ = "application.read"
+    APPLICATION_WRITE = "application.write"
+    IDP_READ = "idp.read"
+    IDP_WRITE = "idp.write"
+    SIGNING_KEY_READ = "signing_key.read"
+    SIGNING_KEY_WRITE = "signing_key.write"
+    SESSION_REVOKE = "session.revoke"
+    ADMIN_ASSIGNMENT_READ = "admin_assignment.read"
+    ADMIN_ASSIGNMENT_PROPOSE = "admin_assignment.propose"
+    ADMIN_ASSIGNMENT_APPROVE = "admin_assignment.approve"
+    AUDIT_READ = "audit.read"
+
+
+_ALL = frozenset(AdminRole)
+_PA, _SA, _AU = AdminRole.PLATFORM_ADMIN, AdminRole.SECURITY_ADMIN, AdminRole.AUDITOR
+
+# SDD §13.3. Keep this table and the SDD in step; tests assert it cell by cell.
+ROLE_MATRIX: Final[dict[Capability, frozenset[AdminRole]]] = {
+    Capability.SELF_READ: _ALL,
+    Capability.TENANT_READ: _ALL,
+    Capability.TENANT_WRITE: frozenset({_PA}),
+    Capability.APPLICATION_READ: _ALL,
+    Capability.APPLICATION_WRITE: frozenset({_PA}),
+    Capability.IDP_READ: _ALL,
+    Capability.IDP_WRITE: frozenset({_SA}),
+    Capability.SIGNING_KEY_READ: frozenset({_SA, _AU}),
+    Capability.SIGNING_KEY_WRITE: frozenset({_SA}),
+    Capability.SESSION_REVOKE: frozenset({_SA}),
+    Capability.ADMIN_ASSIGNMENT_READ: _ALL,
+    Capability.ADMIN_ASSIGNMENT_PROPOSE: frozenset({_PA}),
+    Capability.ADMIN_ASSIGNMENT_APPROVE: frozenset({_SA}),
+    Capability.AUDIT_READ: _ALL,
+}
+
+_READ_SCOPES = frozenset({"admin.read", "admin.write"})
+_WRITE_SCOPES = frozenset({"admin.write"})
+
+# Any one of these scopes satisfies the capability.
+REQUIRED_SCOPES: Final[dict[Capability, frozenset[str]]] = {
+    Capability.SELF_READ: frozenset({"admin.read", "admin.write", "audit.read"}),
+    Capability.AUDIT_READ: frozenset({"audit.read"}),
+    **{
+        cap: (_READ_SCOPES if cap.value.endswith(".read") else _WRITE_SCOPES)
+        for cap in Capability
+        if cap not in {Capability.SELF_READ, Capability.AUDIT_READ}
+    },
+}
+
+# Always step-up for these, regardless of the endpoint's own flag (ADR-029).
+HIGH_IMPACT_CAPABILITIES: Final = frozenset(
+    {
+        Capability.IDP_WRITE,
+        Capability.SIGNING_KEY_WRITE,
+        Capability.SESSION_REVOKE,
+        Capability.ADMIN_ASSIGNMENT_PROPOSE,
+        Capability.ADMIN_ASSIGNMENT_APPROVE,
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AdminPrincipal:
+    """An authenticated, authorized platform administrator for one request."""
+
+    principal_id: UUID
+    platform_tenant_id: UUID
+    roles: frozenset[AdminRole]
+    claims: AccessTokenClaims
+
+
+_ACCESS_SQL = """
+SELECT t.status AS tenant_status,
+       p.status AS principal_status,
+       m.status AS membership_status,
+       m.expires_at IS NOT NULL AND m.expires_at <= now() AS membership_expired,
+       ARRAY(
+         SELECT a.admin_role::text
+           FROM central_iam.platform_admin_assignments a
+          WHERE a.principal_id = p.id
+            AND a.status = 'ACTIVE'
+            AND (a.expires_at IS NULL OR a.expires_at > now())
+       ) AS roles
+  FROM central_iam.tenants t
+  JOIN central_iam.principals p ON p.id = %(principal)s
+  LEFT JOIN central_iam.tenant_memberships m
+         ON m.tenant_id = t.id AND m.principal_id = p.id
+ WHERE t.id = %(tenant)s AND t.is_platform_tenant
+"""
+
+
+def _unauthenticated(error: str, description: str, **params: str) -> ApiError:
+    challenge = ", ".join(
+        [f'Bearer error="{error}"', f'error_description="{description}"']
+        + [f'{name}="{value}"' for name, value in params.items()]
+    )
+    return ApiError(401, error.upper(), description, headers={"WWW-Authenticate": challenge})
+
+
+def _forbidden() -> ApiError:
+    # One message for every authorization failure: no hint whether the
+    # principal, membership or role was the problem (account enumeration).
+    return ApiError(403, "ADMIN_ACCESS_DENIED", "The requested operation is not permitted.")
+
+
+class AdminAuthorizer:
+    """Turns an ``Authorization`` header into an :class:`AdminPrincipal` or an error."""
+
+    def __init__(
+        self,
+        *,
+        database: Database,
+        validator: AccessTokenValidator,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._database = database
+        self._validator = validator
+        self._clock = clock
+        self._platform_tenant_id: UUID | None = None
+
+    async def authorize(
+        self, authorization: list[str], capability: Capability, *, high_impact: bool = False
+    ) -> AdminPrincipal:
+        """Authenticate and authorize one request.
+
+        Args:
+            authorization: All ``Authorization`` header values on the request.
+            capability: The operation being attempted.
+            high_impact: The endpoint requires recent authentication.
+
+        Raises:
+            ApiError: 401 (missing/invalid token, step-up needed) or 403 (not permitted).
+        """
+        claims = await self._authenticate(authorization)
+
+        if not claims.scopes & REQUIRED_SCOPES[capability]:
+            raise ApiError(
+                403,
+                "INSUFFICIENT_SCOPE",
+                "The access token does not grant this operation.",
+                headers={"WWW-Authenticate": 'Bearer error="insufficient_scope"'},
+            )
+        self._check_assurance(
+            claims, high_impact=high_impact or capability in HIGH_IMPACT_CAPABILITIES
+        )
+
+        platform_tenant_id = await self._platform_tenant()
+        if claims.tenant_id != platform_tenant_id:
+            await self._record_denial(claims, capability, "not_platform_tenant")
+            raise _forbidden()
+
+        async with self._database.tenant_transaction(platform_tenant_id) as conn:
+            cur = await conn.execute(
+                _ACCESS_SQL, {"principal": claims.subject, "tenant": platform_tenant_id}
+            )
+            row = await cur.fetchone()
+
+        reason = _denial_reason(row)
+        roles = (
+            frozenset(AdminRole(r) for r in row["roles"]) if row and reason is None else frozenset()
+        )
+        if reason is None and not roles & ROLE_MATRIX[capability]:
+            reason = "role_not_permitted"
+        if reason is not None:
+            await self._record_denial(claims, capability, reason)
+            raise _forbidden()
+        return AdminPrincipal(
+            principal_id=claims.subject,
+            platform_tenant_id=platform_tenant_id,
+            roles=roles,
+            claims=claims,
+        )
+
+    async def _authenticate(self, authorization: list[str]) -> AccessTokenClaims:
+        if not authorization:
+            raise ApiError(
+                401,
+                "AUTHENTICATION_REQUIRED",
+                "Authentication is required.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if len(authorization) != 1:
+            raise _unauthenticated(
+                "invalid_request", "Exactly one Authorization header is required"
+            )
+        scheme, _, token = authorization[0].partition(" ")
+        if scheme.lower() != "bearer" or not token or " " in token.strip():
+            raise _unauthenticated("invalid_request", "Use the Bearer authentication scheme")
+        try:
+            return await self._validator.validate(token.strip())
+        except InvalidTokenError as exc:
+            logger.info("admin token rejected", extra={"reason": str(exc)})
+            raise _unauthenticated("invalid_token", "The access token is invalid") from None
+
+    def _check_assurance(self, claims: AccessTokenClaims, *, high_impact: bool) -> None:
+        if claims.assurance < MIN_ADMIN_ASSURANCE:
+            raise _unauthenticated(
+                "insufficient_user_authentication",
+                "Multi-factor authentication is required",
+                acr_values=MIN_ADMIN_ASSURANCE.acr,
+            )
+        if high_impact:
+            fresh = (
+                claims.auth_time is not None
+                and self._clock() - claims.auth_time <= HIGH_IMPACT_MAX_AGE_SECONDS
+            )
+            if not fresh:
+                raise _unauthenticated(
+                    "insufficient_user_authentication",
+                    "Recent authentication is required",
+                    max_age=str(HIGH_IMPACT_MAX_AGE_SECONDS),
+                )
+
+    async def _platform_tenant(self) -> UUID:
+        # The platform tenant's id never changes, so cache it once found.
+        if self._platform_tenant_id is None:
+            async with self._database.platform_transaction() as conn:
+                cur = await conn.execute(
+                    "SELECT tenant_id FROM central_iam.resolve_tenant_by_key(%s)",
+                    (PLATFORM_TENANT_KEY,),
+                )
+                row = await cur.fetchone()
+            if row is None:
+                logger.error("platform tenant missing; run the bootstrap job")
+                raise _forbidden()
+            self._platform_tenant_id = row["tenant_id"]
+        return self._platform_tenant_id
+
+    async def _record_denial(
+        self, claims: AccessTokenClaims, capability: Capability, reason: str
+    ) -> None:
+        # Auth events need no actor context, so denials of unknown or inactive
+        # principals are still recorded. A failure here must not mask the 403.
+        try:
+            tenant = self._platform_tenant_id
+            async with (
+                self._database.tenant_transaction(tenant)
+                if tenant
+                else self._database.platform_transaction()
+            ) as conn:
+                await conn.execute(
+                    "SELECT central_iam.record_auth_event("
+                    "p_event_type => %s, p_outcome => 'DENIED', p_failure_code => %s, "
+                    "p_principal_id => %s, p_event_metadata => %s)",
+                    (
+                        "admin.access_denied",
+                        reason,
+                        claims.subject,
+                        Jsonb({"capability": capability.value, "client_id": claims.client_id}),
+                    ),
+                )
+        except Exception:
+            logger.exception("failed to record admin access denial", extra={"reason": reason})
+
+
+def _denial_reason(row: object) -> str | None:
+    if not isinstance(row, dict):
+        return "platform_tenant_not_found"
+    if row["tenant_status"] != "ACTIVE":
+        return "platform_tenant_inactive"
+    if row["principal_status"] != "ACTIVE":
+        return "principal_inactive"
+    if row["membership_status"] != "ACTIVE" or row["membership_expired"]:
+        return "membership_inactive"
+    if not row["roles"]:
+        return "no_admin_role"
+    return None
+
+
+def require_admin(
+    capability: Capability, *, high_impact: bool = False
+) -> Callable[[Request], Awaitable[AdminPrincipal]]:
+    """FastAPI dependency factory: ``Annotated[AdminPrincipal, Depends(require_admin(...))]``."""
+
+    async def dependency(request: Request) -> AdminPrincipal:
+        authorizer: AdminAuthorizer = request.app.state.admin_authorizer
+        return await authorizer.authorize(
+            request.headers.getlist("authorization"), capability, high_impact=high_impact
+        )
+
+    return dependency

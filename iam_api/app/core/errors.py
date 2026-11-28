@@ -22,11 +22,14 @@ _ERROR_TYPE_BASE = "https://iam.example.com/errors/"
 class ApiError(Exception):
     """An expected, client-safe error with a stable machine-readable code."""
 
-    def __init__(self, status: int, code: str, detail: str) -> None:
+    def __init__(
+        self, status: int, code: str, detail: str, headers: dict[str, str] | None = None
+    ) -> None:
         super().__init__(detail)
         self.status = status
         self.code = code
         self.detail = detail
+        self.headers = headers or {}
 
 
 def problem(
@@ -49,7 +52,9 @@ def problem(
 async def _api_error(_: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, ApiError):  # pragma: no cover - registered only for ApiError
         raise exc
-    return problem(exc.status, exc.code, exc.detail)
+    response = problem(exc.status, exc.code, exc.detail)
+    response.headers.update(exc.headers)
+    return response
 
 
 async def _http_error(_: Request, exc: Exception) -> JSONResponse:

@@ -6,7 +6,11 @@ services:
       # Bootstrap superuser: used only by iam_api/scripts/apply_ddl.sh to apply the DDL.
       # The DDL creates central_iam_owner and the other roles itself (000_roles.sql).
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:-local_dev_only_change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD:?set POSTGRES_SUPERUSER_PASSWORD in .env (see .env.example)}
+    # Loopback only, for host-side dev tools (apply/verify scripts use exec;
+    # iam_api/scripts/dev_token.sh connects here as central_iam_runtime).
+    ports:
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -39,12 +43,13 @@ services:
       ENVIRONMENT: local
       ENABLE_API_DOCS: "true"
       POSTGRES_SSLMODE: disable
+      IAM_ISSUER: http://localhost:8000/iam
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
       POSTGRES_DB: central_iam
       # Least-privilege runtime role (no owner, superuser or BYPASSRLS), so RLS applies locally too.
       POSTGRES_USER: central_iam_runtime
-      POSTGRES_PASSWORD: ${RUNTIME_DB_PASSWORD:-local_dev_runtime_change_me}
+      POSTGRES_PASSWORD: ${RUNTIME_DB_PASSWORD:?set RUNTIME_DB_PASSWORD in .env (see .env.example)}
       REDIS_URL: redis://redis:6379/0
     ports:
       - "127.0.0.1:8000:8000"

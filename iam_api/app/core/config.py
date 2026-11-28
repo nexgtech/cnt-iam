@@ -58,6 +58,19 @@ class Settings(BaseSettings):
     redis_url: SecretStr
     redis_timeout_seconds: Annotated[float, Field(gt=0)] = 2.0
 
+    # Exact issuer identifier (ADR-032), e.g. https://iam.example.com/iam. No
+    # trailing slash; it must never change once clients are configured.
+    iam_issuer: str
+
+    @field_validator("iam_issuer")
+    @classmethod
+    def _validate_issuer(cls, value: str) -> str:
+        if value.endswith("/") or "?" in value or "#" in value:
+            raise ValueError("IAM_ISSUER must have no trailing slash, query or fragment")
+        if not value.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+            raise ValueError("IAM_ISSUER must be an https URL")
+        return value
+
     @field_validator("postgres_user")
     @classmethod
     def _reject_privileged_db_user(cls, value: str) -> str:
@@ -89,7 +102,19 @@ class Settings(BaseSettings):
             )
         if not self.redis_url.get_secret_value().startswith("rediss://"):
             raise ValueError(f"REDIS_URL must use TLS (rediss://) in {self.environment.value}")
+        if not self.iam_issuer.startswith("https://"):
+            raise ValueError(f"IAM_ISSUER must use https in {self.environment.value}")
         return self
+
+    @property
+    def admin_api_audience(self) -> str:
+        """Audience of access tokens for the admin API (ADR-029)."""
+        return f"{self.iam_issuer}/api"
+
+    @property
+    def trust_dev_signing_keys(self) -> bool:
+        """Dev-signer keys (``key_reference`` starting ``dev-local:``) are trusted only locally."""
+        return self.is_local
 
     @property
     def is_local(self) -> bool:

@@ -5,6 +5,9 @@
 *.pem
 *.key
 
+# Local dev-signer private keys (iam_api/devtools/dev_token.py)
+.dev-keys/
+
 # Claude Code local-only settings (personal permissions)
 .claude/settings.local.json
 

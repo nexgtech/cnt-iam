@@ -8,6 +8,7 @@ dependencies = [
     "fastapi>=0.165.0",
     "psycopg[binary,pool]>=3.3.9",
     "pydantic-settings>=2.16.3",
+    "pyjwt[crypto]>=2.15.1",
     "redis>=8.2.0",
     "uvicorn[standard]>=0.55.0",
 ]
@@ -38,7 +39,7 @@ line-length = 100
 src = ["."]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "tests"]
+known-first-party = ["app", "tests", "devtools"]
 
 [tool.ruff.lint]
 select = [
@@ -51,7 +52,8 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004", "S105", "S106", "FBT001"]
+"tests/**" = ["S101", "PLR2004", "S105", "S106", "FBT001", "PLR0917"]
+"devtools/**" = ["T201"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -62,7 +64,7 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-files = ["app", "tests"]
+files = ["app", "tests", "devtools"]
 
 [[tool.mypy.overrides]]
 module = ["testcontainers.*"]

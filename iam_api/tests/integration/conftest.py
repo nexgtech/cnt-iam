@@ -5,13 +5,16 @@ environment; the container superuser is used only to apply DDL and seed data.
 """
 
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 from pydantic import SecretStr
 
 # Ryuk (the container reaper) mounts the Docker socket *inside* the Docker VM.
@@ -25,6 +28,7 @@ from testcontainers.community.redis import RedisContainer
 from app.core.config import Settings
 from app.core.database import Database
 from tests.conftest import make_settings
+from tests.tokens import SigningKey
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 RUNTIME_PASSWORD = "runtime-integration-test"
@@ -123,3 +127,100 @@ def superuser(pg: PgInfo) -> Iterator[psycopg.Connection[Any]]:
     """Seeding/inspection connection (superuser bypasses RLS)."""
     with psycopg.connect(pg.superuser_conninfo(), autocommit=True) as conn:
         yield conn
+
+
+# ---------------------------------------------------------------- admin fixtures
+
+
+@dataclass(frozen=True)
+class Platform:
+    tenant_id: UUID
+    key: SigningKey
+    dev_key: SigningKey
+
+
+def _insert_key(
+    conn: psycopg.Connection[Any], key: SigningKey, *, reference: str, status: str
+) -> None:
+    now = datetime.now(UTC)
+    conn.execute(
+        "INSERT INTO central_iam.signing_keys "
+        "(kid, key_reference, public_jwk, status, published_at, activated_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s)",
+        (
+            key.kid,
+            reference,
+            Jsonb(key.public_jwk()),
+            status,
+            now - timedelta(hours=25),
+            now if status == "ACTIVE" else None,
+        ),
+    )
+
+
+@pytest.fixture(scope="session")
+def platform(pg: PgInfo) -> Iterator[Platform]:
+    """The platform tenant plus a real ('vault:') ACTIVE key and a dev ('dev-local:') key."""
+    tenant_id = uuid4()
+    key, dev_key = SigningKey.generate("it-vault-key"), SigningKey.generate("it-dev-key")
+    with psycopg.connect(pg.superuser_conninfo(), autocommit=True) as conn, conn.transaction():
+        conn.execute(
+            "INSERT INTO central_iam.tenants (id, tenant_key, name, status, is_platform_tenant) "
+            "VALUES (%s, 'platform', 'Platform', 'ACTIVE', true)",
+            (tenant_id,),
+        )
+        _insert_key(conn, key, reference="vault:transit/keys/central-iam", status="ACTIVE")
+        _insert_key(conn, dev_key, reference="dev-local:it", status="PUBLISHED")
+    yield Platform(tenant_id=tenant_id, key=key, dev_key=dev_key)
+
+
+AdminFactory = Callable[..., UUID]
+
+
+@pytest.fixture
+def make_admin(superuser: psycopg.Connection[Any], platform: Platform) -> AdminFactory:
+    def factory(
+        *roles: str,
+        principal_status: str = "ACTIVE",
+        membership_status: str | None = "ACTIVE",
+        membership_expires: datetime | None = None,
+        assignment_status: str = "ACTIVE",
+        assignment_expires: datetime | None = None,
+    ) -> UUID:
+        principal = uuid4()
+        with superuser.transaction():
+            superuser.execute(
+                "INSERT INTO central_iam.principals (id, status) VALUES (%s, %s)",
+                (principal, principal_status),
+            )
+            if membership_status is not None:
+                superuser.execute(
+                    "INSERT INTO central_iam.tenant_memberships "
+                    "(tenant_id, principal_id, source, status, joined_at, expires_at, "
+                    "suspended_at) "
+                    "VALUES (%s, %s, 'BOOTSTRAP', %s, now() - interval '2 days', %s, %s)",
+                    (
+                        platform.tenant_id,
+                        principal,
+                        membership_status,
+                        membership_expires,
+                        datetime.now(UTC) if membership_status == "SUSPENDED" else None,
+                    ),
+                )
+            for role in roles:
+                superuser.execute(
+                    "INSERT INTO central_iam.platform_admin_assignments "
+                    "(principal_id, admin_role, assignment_source, status, granted_at, "
+                    "expires_at, revoked_at) "
+                    "VALUES (%s, %s, 'BOOTSTRAP', %s, now() - interval '1 day', %s, %s)",
+                    (
+                        principal,
+                        role,
+                        assignment_status,
+                        assignment_expires,
+                        datetime.now(UTC) if assignment_status == "REVOKED" else None,
+                    ),
+                )
+        return principal
+
+    return factory
