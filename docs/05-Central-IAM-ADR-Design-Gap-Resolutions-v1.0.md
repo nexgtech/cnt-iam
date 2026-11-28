@@ -1,0 +1,307 @@
+# Central Enterprise IAM — Architecture Decision Records: Design-Gap Resolutions
+
+| Metadata | Value |
+|---|---|
+| Document ID | CEIAM-ADR |
+| Version | 1.0 |
+| Date | 28 November 2026 |
+| Status | Accepted baseline for implementation; items marked **Verification gate** must be confirmed before the named sprint exits |
+| Applies to | BRD v1.2, SDD v3.0, DDD v3.0, Blueprint v1.2 |
+
+## Document control
+
+This document is the canonical Architecture Decision Record (ADR) register for Central IAM. It records the decisions taken to close the design gaps found in the pre-implementation review of the v1.1/v2.1 package, together with the standards basis and consequences of each decision.
+
+The decisions in this document have been applied to the BRD, SDD, DDD and Blueprint. Those documents remain authoritative for their own areas (see the documentation index). Where any document disagrees with an ADR, treat it as a documentation defect: stop, raise it, and correct both in the same change.
+
+ADR numbering follows the original System Design register (ADR-001 to ADR-015). The Blueprint's earlier, differently numbered register is retired in favour of this one.
+
+---
+
+## 1. ADR register
+
+| ADR | Decision | Status |
+|---|---|---|
+| ADR-001 | Modular monolith for initial release | Accepted |
+| ADR-002 | Entra ID is initial upstream IdP | Accepted |
+| ADR-003 | Central IAM issues its own API access tokens | Accepted |
+| ADR-004 | APIs validate JWTs locally using cached JWKS | Accepted |
+| ADR-005 | Global internal principal identity | Accepted |
+| ADR-006 | Tenant membership is distinct from authentication | Accepted |
+| ADR-007 | One global application registration; tenant access is separate | Accepted |
+| ADR-008 | MVP authorization uses tenant membership and OAuth scopes; tenant RBAC deferred | Accepted |
+| ADR-009 | PostgreSQL is durable source of truth; Redis is cache/ephemeral | Accepted |
+| ADR-010 | Refresh tokens are opaque, digested, rotated and replay-protected | Accepted |
+| ADR-011 | Private signing keys remain in Vault/KMS/HSM | Accepted |
+| ADR-012 | Entra Conditional Access performs MFA; Central IAM evaluates assurance | Accepted (refined by ADR-022) |
+| ADR-013 | CRUD actor metadata plus append-only audit and durable export outbox | Accepted (refined by ADR-027) |
+| ADR-014 | PostgreSQL RLS is defense in depth, not the only tenant boundary | Accepted |
+| ADR-015 | Platform admin identity and assignments are separate from tenant membership | Accepted (refined by ADR-029) |
+| ADR-016 | Two-level session model: SSO session + application session | Accepted |
+| ADR-017 | Logout: OIDC RP-Initiated Logout + Back-Channel Logout; no front-channel logout | Accepted |
+| ADR-018 | Entra integration: one platform multi-tenant Entra app, tenant-specific authority, certificate credential, upstream PKCE | Accepted |
+| ADR-019 | External identity key is tenant-specific Entra v2.0 issuer + `oid`; one Entra directory maps to one Central IAM tenant | Accepted |
+| ADR-020 | Membership provisioning modes: pre-provisioned (default) or JIT gated by Entra app-role assignment | Accepted |
+| ADR-021 | Tenant resolution through home-realm discovery bound to the authorization transaction | Accepted |
+| ADR-022 | Assurance levels derived from Conditional Access authentication context; policy result separate from level | Accepted — **Verification gate before Sprint 2 exit** |
+| ADR-023 | API resources and scopes are platform-registered; tenants enable them through grants; RFC 8707 resource indicators | Accepted |
+| ADR-024 | Token profiles: RS256, RFC 9068 `at+jwt`, single audience, defined lifetimes | Accepted |
+| ADR-025 | Supported client types and client authentication methods | Accepted |
+| ADR-026 | Service clients are tenant-bound and map to a dedicated service principal | Accepted |
+| ADR-027 | Audit and authentication events are written through `SECURITY DEFINER` functions inside the business transaction | Accepted |
+| ADR-028 | Event-partition runway, automation and fail-closed behaviour | Accepted |
+| ADR-029 | Platform administration: platform tenant, admin API audience, online assignment check, step-up, bootstrap | Accepted |
+| ADR-030 | Per-application user assignment (optional per tenant application access) | Accepted |
+| ADR-031 | Token introspection and revocation scope | Accepted |
+| ADR-032 | Discovery, issuer and authorization-response conventions | Accepted |
+| ADR-033 | Explicitly deferred protocol hardening (DPoP, PAR, JAR, `offline_access`, user consent) | Accepted |
+| ADR-034 | Single delivery roadmap (Blueprint) and single ADR register (this document) | Accepted |
+
+---
+
+## 2. Decisions
+
+### ADR-016 — Two-level session model
+
+**Context.** The BRD requires central SSO (BO-02, BR-008, journey 12.2). The previous design bound every session to one application and defined no Central IAM browser session, so a second application could not reuse authentication.
+
+**Decision.**
+- `sso_sessions` (tenant-scoped): one per browser login at Central IAM. Bound to tenant, principal, membership, upstream identity provider, authentication time and normalized assurance. Carries idle and absolute expiry and revocation state. Represented in the browser by a `__Host-` prefixed cookie (Secure, HttpOnly, SameSite=Lax, Path=/) on the Central IAM host. The cookie holds a 256-bit random value; only its SHA-256 digest is stored. The cookie value is rotated on every successful authentication and step-up (session-fixation defence).
+- `application_sessions` (tenant-scoped, the former `sessions` table): one per application signed in under an SSO session. Bound to the SSO session, tenant, principal, membership and application. Refresh-token families belong to an application session.
+- SSO reuse rule: an existing SSO session may satisfy a new authorization request only when the SSO session is active and unexpired, the tenant matches, the application has active tenant access (and assignment if required, ADR-030), and the request's assurance and freshness requirements (`max_age`, policy) are met. Otherwise Central IAM re-authenticates upstream or steps up.
+- Supported OIDC parameters: `prompt=none` (returns `login_required`/`interaction_required` instead of showing UI), `prompt=login` (forces upstream re-authentication), `max_age`, `login_hint`.
+- An application session can never outlive its SSO session. Revoking an SSO session revokes all of its application sessions and refresh-token families.
+
+**Standards basis.** OpenID Connect Core 1.0 §3.1.2.1 (`prompt`, `max_age`) and §2 (`auth_time`); RFC 6265bis cookie prefixes; OWASP ASVS V3 (session management).
+
+**Consequences.** DDD adds `sso_sessions` and renames `sessions` to `application_sessions`. `authorization_codes` reference the application session. The `sid` claim (ADR-024) identifies the SSO session.
+
+### ADR-017 — Logout
+
+**Decision.**
+- **RP-Initiated Logout 1.0** at `/iam/logout`. Accept `id_token_hint` and/or `client_id`. `post_logout_redirect_uri` must exactly match a registered post-logout URI for that client; otherwise show a Central IAM "signed out" page (no open redirect). State-changing logout without a valid `id_token_hint` requires a CSRF-protected confirmation page.
+- Logout scope: **global by default**. RP-initiated logout ends the SSO session and every application session under it.
+- **Back-Channel Logout 1.0** for confidential web clients (BFFs) that register a `backchannel_logout_uri`. Central IAM sends a signed logout token (`typ: logout+jwt`; `iss`, `aud`, `iat`, `exp`, `jti`, `sid`, `sub`, `events` with `http://schemas.openid.net/event/backchannel-logout`; never `nonce`). Delivery is durable and asynchronous through a `logout_notifications` outbox with retries, using the same egress allowlist as federation traffic.
+- **Front-channel logout is not supported.** Third-party cookie blocking makes it unreliable.
+- Upstream Entra sign-out is optional per tenant policy and is never reported as guaranteed (FR-SES-007).
+- Already-issued access tokens remain valid until expiry (at most 5 minutes by default). High-risk APIs use introspection (ADR-031).
+
+**Standards basis.** OpenID Connect RP-Initiated Logout 1.0; OpenID Connect Back-Channel Logout 1.0.
+
+### ADR-018 — Entra integration model
+
+**Decision.**
+- The platform owns **one multi-tenant Entra application registration**. Each customer's Entra administrator grants admin consent, creating an enterprise application (service principal) in the customer directory. The customer keeps control of Conditional Access, user assignment and app-role assignment in their own directory.
+- Central IAM always uses the **tenant-specific authority** `https://login.microsoftonline.com/{tid}/v2.0` from the tenant's `identity_providers` record, never `common` or `organizations`. Metadata and JWKS come only from that preconfigured authority.
+- Central IAM authenticates to Entra as a **confidential client using a certificate credential** (private key in Vault, signing through Vault). Client secrets are not used.
+- The upstream request uses Authorization Code + **PKCE S256**, `state`, `nonce` and `response_mode=query`. A Central IAM transaction cookie (`__Host-`, SameSite=Lax) binds the callback to the browser that started it (login-CSRF and session-swap defence).
+- Per-tenant `identity_providers` stores `tid`, the exact expected issuer, the allowed claim configuration and the tenant's Conditional Access authentication-context mapping (ADR-022).
+
+**Standards basis.** RFC 9700 §2.1 (PKCE for confidential clients) and §4.4 (mix-up); Microsoft identity platform multi-tenant application and certificate-credential guidance.
+
+**Consequences.** Onboarding a tenant needs customer admin consent. Credential rotation is one platform certificate rotation, not one secret per customer. FR-IDP-002's "client credentials" are the platform credential plus per-tenant configuration.
+
+### ADR-019 — External identity key and directory-to-tenant mapping
+
+**Context.** In Entra, `sub` is pairwise per application registration, while `oid` is the immutable object identifier of the user within a directory. Keying on `sub`, or on email or UPN, risks duplicate principals or account takeover (the "nOAuth" class of issues).
+
+**Decision.**
+- For the Entra adapter, the external identity key is **(issuer, `oid`)**, where issuer is the exact tenant-specific v2.0 issuer containing `tid`. The `tid` claim must equal the configured directory. `sub` may be stored for diagnostics but is never used for lookup.
+- In the MVP, **one Entra directory (`tid`) belongs to exactly one Central IAM tenant.** An issuer is unique across active identity-provider records platform-wide. Sharing a directory across tenants needs a future ADR.
+- Cross-tenant or cross-provider **linking of principals is not supported in the MVP** (FR-PRI-005). Each (issuer, `oid`) resolves to one principal.
+- **B2B guests.** A guest authenticates in the host directory and receives a host-directory `oid`, so it maps naturally to a principal and membership in the host tenant. Guest access is allowed only if the tenant policy sets `allow_guest_users=true` (default `false`). Guests are detected through the Entra `acct` optional claim (`1` = guest); if the claim is absent, the user is treated as a guest for policy purposes (fail closed).
+- `email`, `preferred_username` and `name` are display attributes only. Central IAM never asserts `email_verified=true` for Entra-sourced email. Integration guidance requires relying parties to key on `sub`.
+
+### ADR-020 — Membership provisioning
+
+**Decision.** Each tenant policy selects one membership mode:
+
+| Mode | Behaviour |
+|---|---|
+| `PREPROVISIONED` (default) | A platform administrator creates the principal, the external identity (issuer + `oid`) and the membership before first sign-in, individually or by bulk import through the admin API. Unknown users are denied. |
+| `JIT_APP_ROLE` | On first successful sign-in from the tenant's directory, Central IAM creates the principal, external identity and membership only if the ID token's `roles` claim contains the configured app-role value (for example `CentralIAM.User`). The customer must enable "Assignment required" on the enterprise application. The role is re-checked on every upstream authentication; if it is missing, the membership is suspended and access denied. |
+
+- Authentication alone never creates a membership in `PREPROVISIONED` mode (SDD §4.4).
+- **Deprovisioning residual window.** Without SCIM, a user disabled in Entra keeps a valid Central IAM membership until their next upstream authentication. The window is bounded by the SSO-session absolute lifetime (ADR-024), because refresh can never extend beyond it. SCIM remains a later capability.
+- All membership creation, suspension and JIT events are audited.
+
+**Verification gate (Sprint 2).** Confirm in a test directory that the `roles` claim is emitted in the v2.0 ID token for the multi-tenant application when users or groups are assigned to the app role.
+
+### ADR-021 — Tenant resolution (home-realm discovery)
+
+**Decision.** At `/iam/authorize`, Central IAM resolves the tenant in this order. Every source is only a routing hint until the upstream token proves it:
+1. An existing valid SSO session cookie (ADR-016), if it satisfies the request.
+2. A `tenant_hint` request parameter (the tenant's public `tenant_key`) supplied by an approved integration.
+3. The domain of `login_hint`, matched against **verified** `tenant_domains`.
+4. Otherwise, a Central IAM organization-selection page asking for a work email or organization key, resolved through verified domains.
+
+The resolved tenant is stored in the server-side authorization transaction. After the callback, the ID token's issuer and `tid` must match that tenant's identity provider, so a manipulated hint can only route a user to a directory where they must still authenticate and hold a membership. Unknown tenants, unverified domains and inactive tenants get a generic error page without revealing tenant configuration (BRD 12.3).
+
+### ADR-022 — Authentication assurance
+
+**Decision.**
+- Central IAM derives a normalized **assurance level** from validated upstream evidence: `UNKNOWN` < `SINGLE_FACTOR` < `MFA` < `PHISHING_RESISTANT_MFA`.
+- **Primary evidence:** the Conditional Access authentication-context claim (`acrs`). Each tenant's IdP record maps configured context IDs (for example `c1` = MFA, `c2` = phishing-resistant strength) to levels. The customer creates Conditional Access policies that target those contexts. To request a level, Central IAM sends the Entra `claims` request parameter asking for the context.
+- **Secondary evidence:** `amr` values, only where the mapping is documented and verified.
+- Anything not positively proven is `UNKNOWN`. `UNKNOWN` never satisfies `MFA` or higher.
+- **Policy evaluation** compares the level and freshness with the tenant/application requirement and returns `SATISFIED`, `NOT_SATISFIED` or `UNKNOWN`. Only `SATISFIED` allows the request; the others trigger a step-up request or a denial.
+- **Freshness** uses validated `auth_time` when present. When Central IAM forced re-authentication (`prompt=login` or `max_age=0`) and the upstream ID token's `iat` falls within the transaction window, the transaction completion time is used as the authentication time.
+
+**Verification gate (before Sprint 2 exit).** In a test Entra directory, confirm which of `acrs`, `amr` and `auth_time` appear in the v2.0 ID token issued to the multi-tenant application, with and without the `claims` parameter. Record the confirmed mapping table in SDD §5. If `acrs` is not emitted in the ID token, the fallback is the documented `amr` mapping; if neither can be confirmed, MFA-required tenants cannot be onboarded until it is resolved.
+
+### ADR-023 — Platform-registered API resources and resource indicators
+
+**Context.** Tenant-owned API resources with globally unique audiences forced a shared multi-tenant API to register one audience per tenant.
+
+**Decision.**
+- `api_resources` and `oauth_scopes` are **global, platform-registered** records. The audience is globally unique. A scope belongs to exactly one resource.
+- Tenants enable resources for an application through tenant-scoped `application_resource_grants` and `application_scope_grants`, which require active `application_tenant_access`.
+- The access token always carries `tenant_id`. A shared API enforces tenant and object authorization from that claim (FR-AUTHZ-005).
+- Clients name the target API using the **RFC 8707 `resource` parameter**. `/iam/authorize` may carry one or more `resource` values. Each `/iam/token` request yields an access token for **exactly one** resource; if more than one was authorized, the token request must name one. Requested scopes must all belong to that resource.
+- OIDC scopes (`openid`, `profile`, `email`) are protocol scopes, not API scopes. `offline_access` is not supported (ADR-033).
+- A tenant-specific API deployment is simply a separately registered resource with its own audience.
+
+### ADR-024 — Token profiles and lifetimes
+
+**Decision.**
+- **Signing.** RS256 with 3072-bit RSA keys held in Vault (transit). RS256 is mandatory for OIDC interoperability. The algorithm allowlist is exactly `RS256`; additional algorithms (for example ES256) need an ADR.
+- **Access token (RFC 9068).** Header `typ: at+jwt`, `alg`, `kid`. Claims: `iss`, `sub`, `aud` (a single string), `client_id`, `tenant_id`, `scope`, `iat`, `exp`, `jti`. Human tokens also carry `auth_time`, `acr` (the normalized level as `urn:central-iam:assurance:<level>`) and `sid`. Service tokens omit `auth_time`, `acr` and `sid`. There is no `token_use` claim: resource servers reject any token whose `typ` is not `at+jwt`.
+- **ID token.** Header `typ: JWT`. Claims: `iss`, `sub`, `aud` (= `client_id`), `iat`, `exp`, `auth_time` (always included), `nonce`, `acr`, `sid`, plus `name`, `preferred_username` or `email` only when `profile`/`email` was requested. There is no `email_verified` assertion for Entra-sourced email.
+- **Subject type:** `public`. `sub` is the internal principal UUID for every client.
+- **Clock skew:** ±60 seconds maximum.
+
+| Artifact | Default | Platform maximum |
+|---|---|---|
+| OIDC authorization transaction (Redis) | 10 min | 10 min |
+| Authorization code | 60 s | 60 s |
+| Access token | 5 min | 15 min |
+| ID token | 5 min | 5 min |
+| SSO session idle / absolute | 2 h / 12 h | 8 h / 24 h |
+| Application session | Bound to SSO session | Bound to SSO session |
+| Refresh token idle / family absolute | 2 h / = SSO absolute | 8 h / 24 h; NATIVE apps up to 7 days with an approved application policy |
+| Service (client-credentials) access token | 5 min | 15 min |
+
+Tenant policy may shorten but never lengthen platform maximums. Clients cannot request longer lifetimes (FR-TOK-010).
+
+- **Key rotation.** Planned rotation every 90 days. Publish the new key in JWKS at least 24 hours before first use. Keep a retired key in JWKS for at least the maximum token lifetime + the JWKS cache maximum age + clock skew (24 hours recommended). The JWKS response sets `Cache-Control: max-age=300`. On compromise, stop signing immediately, remove the key from JWKS and revoke SSO sessions per the incident runbook. The residual exposure is the JWKS cache age plus access-token lifetime.
+
+### ADR-025 — Client types and client authentication
+
+| Application type | Client type | Allowed grants | Client authentication |
+|---|---|---|---|
+| `WEB` (server-side app / BFF) | Confidential | `authorization_code`, `refresh_token` | `private_key_jwt` (preferred), `tls_client_auth`, or `client_secret_basic` |
+| `NATIVE` (desktop/mobile) | Public | `authorization_code`, `refresh_token` | `none` + PKCE; redirect URIs per RFC 8252 (claimed HTTPS, private-use reverse-domain scheme, or loopback IP with variable port) |
+| `SERVICE` | Confidential | `client_credentials` only | `private_key_jwt` or `tls_client_auth` only |
+| Browser SPA | **Not supported as a public client in the MVP** | — | SPAs must use a BFF (`WEB`) |
+
+- PKCE S256 is required for **every** authorization-code client, including confidential ones; `plain` is rejected.
+- `private_key_jwt` (RFC 7523). Client public keys are registered as a static JWKS (no `jwks_uri` fetching in the MVP, which removes an SSRF path). The assertion `aud` must be exactly the Central IAM issuer identifier. Assertions must have `exp` no more than 5 minutes after `iat`, and `jti` values are cached in Redis until expiry to reject replay.
+- `client_secret_basic`. High-entropy secrets generated by Central IAM and shown once. Only an HMAC-SHA-256 digest is stored, keyed by a Vault-held key. At most two active secrets (for rotation), each expiring in no more than 12 months.
+- Credentials are stored in `application_credentials`, which supports overlap during rotation and revocation (FR-M2M-005).
+
+### ADR-026 — Service clients
+
+**Decision.**
+- A `SERVICE` application is bound to **exactly one tenant** (`applications.service_tenant_id`) and **one dedicated service principal** (`principal_type = SERVICE`) with an active `SERVICE` membership in that tenant. The tenant comes from the client registration, never from a request parameter.
+- Token request: `grant_type=client_credentials`, client authentication per ADR-025, and a required `resource`. Issued scopes are the intersection of the requested scopes and the approved scope grants for (tenant, application, resource).
+- The token has `sub` = service principal ID and `tenant_id` = the bound tenant. No ID token, refresh token, SSO session or application session is created.
+- Cross-tenant platform services are out of the MVP.
+
+### ADR-027 — Audit writes through `SECURITY DEFINER` functions
+
+**Context.** Audit rows must commit atomically with the business change, but runtime must not hold direct write privileges on audit tables. A single transaction runs as a single database role.
+
+**Decision.**
+- `central_iam.record_audit_event(...)` and `central_iam.record_auth_event(...)` are `SECURITY DEFINER` functions owned by the `NOLOGIN` role `central_iam_audit_writer`, with `SET search_path = pg_catalog, central_iam`.
+- They read the actor and tenant from the transaction-local `app.actor_principal_id` and `app.tenant_id`; the caller cannot pass an actor ID. They reject actor types `SYSTEM` and `MIGRATION` when called by the runtime role. They insert the event and its `audit_export_outbox` row in the caller's transaction.
+- `central_iam_runtime` has `EXECUTE` on these functions and **no** `INSERT`, `UPDATE`, `DELETE` or `TRUNCATE` on event or outbox tables.
+- If the function fails, the business transaction rolls back (fail closed).
+
+### ADR-028 — Event-partition runway
+
+**Decision.**
+- The baseline must provide monthly `auth_events` and `audit_events` partitions covering **at least the next 12 months** at go-live. `008_audit_events.sql` creates them through December 2027 (399 days of runway as of 28 November 2026).
+- A partition-maintenance job keeps at least 3 months of future partitions. It runs `central_iam.ensure_event_partitions(3)` daily as `central_iam_partition_manager`. An alert fires when `event_partition_runway_days()` drops below 60; a critical alert fires below 30. **The job is not needed for local development. It must be running before the first shared environment.**
+- There is no default partition. A missing partition fails closed: the event write and its business transaction are rejected. This is acceptable only because of the runway above.
+- Before a partition is detached, every outbox row referencing it must be `DELIVERED`, with delivery proof retained, and then removed.
+
+### ADR-029 — Platform administration
+
+**Decision.**
+- **Platform tenant.** A reserved tenant (`tenant_key = platform`) holds the platform operator's own Entra directory. Platform administrators are principals with an active membership in the platform tenant **and** an active `platform_admin_assignments` row.
+- **Admin console.** A registered `WEB` (BFF) client in the platform tenant.
+- **Admin API resource.** The admin API is a registered resource with audience `https://<iam-host>/iam/api` and scopes `admin.read`, `admin.write`, `audit.read`.
+- **Online authorization.** Every admin API request validates the access token, then re-checks the caller's `platform_admin_assignments` in the database. Tokens alone never authorize administration, so revoking an assignment takes effect immediately.
+- **Fixed roles**, with the permission matrix kept in code and documented in SDD §13.3:
+  - `PLATFORM_ADMIN`: tenant, application and grant administration.
+  - `SECURITY_ADMIN`: IdP trust, signing keys, revocation and incident actions.
+  - `AUDITOR`: read-only audit.
+  - No role can assign itself; assignment changes require `PLATFORM_ADMIN` + `SECURITY_ADMIN` separation per SDD §13.3.
+- **Step-up.** All admin access requires assurance ≥ `MFA`. High-impact operations require `auth_time` within the last 15 minutes. These are key compromise response, IdP trust changes, platform-admin assignment changes, tenant suspension and tenant-wide revocation.
+- **Bootstrap.** A one-time Kubernetes Job (`central-iam bootstrap`) creates the platform tenant, its IdP record, the first administrator's principal, external identity (platform `tid` + `oid`), membership and assignments. It is audited with `actor_type = SYSTEM` and `actor_reference = bootstrap:<release>`. It refuses to run if any active platform-admin assignment exists. A second administrator must be added through the admin API before go-live.
+
+### ADR-030 — Per-application user assignment
+
+**Context.** With one platform Entra application, customer directories cannot restrict users per downstream application. MVP authorization otherwise lets every tenant member use every application enabled for the tenant.
+
+**Decision.**
+- `application_tenant_access.assignment_required` (default `false`).
+- When it is `true`, a member may use the application only if an active `application_user_assignments` row exists for (tenant, application, membership).
+- Assignments are managed through the admin API and audited.
+- They are checked at authorization, at SSO reuse and at every refresh.
+- This is not RBAC: it carries no roles or permissions.
+
+### ADR-031 — Introspection and revocation
+
+**Decision.**
+- `/iam/revoke` (RFC 7009) accepts refresh tokens and revokes the whole family. Access tokens return `unsupported_token_type`, because they are not stored and expire within 5 minutes.
+- `/iam/introspect` (RFC 7662) is available **only** to confidential clients registered as the introspection client of an API resource. It returns `active=true` only if the token is valid, its `aud` is that resource, and its SSO session (`sid`), membership, tenant application access and application assignment are still active. This is the "online check" for high-risk APIs.
+- Introspection is rate-limited. Normal API requests must not call it.
+
+### ADR-032 — Discovery, issuer and response conventions
+
+**Decision.**
+- The issuer is `https://<iam-host>/iam` exactly, with no trailing slash.
+- OIDC discovery is served at `/iam/.well-known/openid-configuration`. RFC 8414 metadata is also served at `/.well-known/oauth-authorization-server/iam` (path-insertion form) with identical content.
+- Authorization responses include the `iss` parameter (RFC 9207), and metadata advertises `authorization_response_iss_parameter_supported: true`.
+- Metadata advertises exactly what is implemented:
+  - `response_types_supported: ["code"]`
+  - `response_modes_supported: ["query"]`
+  - `grant_types_supported`: `authorization_code`, `refresh_token`, `client_credentials`
+  - `code_challenge_methods_supported: ["S256"]`
+  - `id_token_signing_alg_values_supported: ["RS256"]`
+  - `subject_types_supported: ["public"]`
+  - `token_endpoint_auth_methods_supported`: `private_key_jwt`, `tls_client_auth`, `client_secret_basic`, `none`
+  - `backchannel_logout_supported` and `backchannel_logout_session_supported` set to `true`
+  - `request_parameter_supported: false`
+  - endpoints: `end_session_endpoint`, `revocation_endpoint`, `introspection_endpoint`, `userinfo_endpoint`
+- UserInfo (`/iam/userinfo`) is in the MVP. It returns `sub` and the claims allowed by the granted OIDC scopes, and accepts only access tokens issued with `openid`.
+
+### ADR-033 — Explicitly deferred hardening
+
+| Capability | MVP decision | Rationale / compensating control |
+|---|---|---|
+| DPoP (RFC 9449) / sender-constrained tokens | Deferred | Refresh-token rotation with replay detection (permitted by RFC 9700 §4.14); BFF keeps tokens server-side; 5-minute access tokens |
+| PAR (RFC 9126), JAR (RFC 9101) | Deferred | Exact redirect matching, PKCE, small parameter set; revisit for FAPI-grade clients |
+| `offline_access` | Not supported | Refresh is bounded by the SSO-session absolute lifetime, which bounds the deprovisioning window (ADR-020) |
+| End-user consent screens | Not supported | First-party enterprise applications; platform-admin approval of tenant application access and grants is the consent record |
+| Front-channel logout | Not supported | ADR-017 |
+| Public browser SPA clients | Not supported | ADR-025 (BFF required) |
+| Dynamic client registration | Not supported | Platform-admin registration only |
+
+### ADR-034 — Single roadmap and single register
+
+The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's delivery phases and the SDD's implementation roadmap now refer to it. This document is the only ADR register.
+
+---
+
+## 3. Pre-implementation verification gates
+
+| Gate | Owner | Must pass before |
+|---|---|---|
+| Entra ID-token claims (`acrs`, `amr`, `auth_time`, `acct`, `roles`) confirmed in a test directory for the multi-tenant application (ADR-020, ADR-022) | Identity engineering | Sprint 2 exit |
+| DDL baseline 000–010 matches DDD v3.0 (DDD §11) | Database engineering | Sprint 0 exit. **Passed 28 November 2026** |
+| Database roles, grants and `SECURITY DEFINER` audit functions verified under the runtime role (ADR-027) | Database + security | Sprint 0 exit. **Passed** (`verify_ddl.sh`, 57 checks) |
+| Partition runway ≥ 12 months (ADR-028) | Database engineering | Sprint 0 exit. **Passed** (399 days) |
+| Partition maintenance job and runway alerts running (ADR-028) | Platform operations | Before the first shared environment |
+| OAuth/OIDC library selection reviewed against ADR-024/025/032 (RS256, `at+jwt`, `private_key_jwt` audience rule, RFC 9207, back-channel logout) | Security architecture | Sprint 1 exit |

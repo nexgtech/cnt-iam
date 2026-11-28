@@ -1,0 +1,14 @@
+# Secret-scan configuration for scripts/check.sh. Default gitleaks rules apply;
+# only generated or third-party directories are skipped. Do not add allowlist
+# entries for project source files: remove the secret instead.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Generated and third-party content"
+paths = [
+  '''(^|/)\.venv/''',
+  '''(^|/)\.(mypy|ruff|pytest)_cache/''',
+  '''(^|/)htmlcov/''',
+  '''(^|/)uv\.lock$''',
+]

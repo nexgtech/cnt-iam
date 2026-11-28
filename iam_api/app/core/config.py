@@ -1,0 +1,152 @@
+"""Typed application settings loaded from the environment."""
+
+from enum import StrEnum
+from functools import lru_cache
+from typing import Annotated, Literal, Self
+
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Database roles the API must never use or be a member of: they own the schema,
+# can bypass RLS, or write audit/partition state (DDD v3.0 §8). The service
+# connects only as a least-privilege runtime login. app.core.database checks
+# membership in these roles against the live catalog as well.
+PRIVILEGED_DB_ROLES = (
+    "central_iam_owner",
+    "central_iam_migrator",
+    "central_iam_tenant_resolver",
+    "central_iam_audit_writer",
+    "central_iam_partition_manager",
+)
+FORBIDDEN_DB_USERS = frozenset({"postgres", *PRIVILEGED_DB_ROLES})
+
+PostgresSslMode = Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
+
+
+class Environment(StrEnum):
+    """Deployment environment."""
+
+    LOCAL = "local"
+    INTEGRATION = "integration"
+    QA = "qa"
+    STAGING = "staging"
+    PRODUCTION = "production"
+
+
+class Settings(BaseSettings):
+    """Service configuration. Secrets are ``SecretStr`` and never logged."""
+
+    model_config = SettingsConfigDict(env_file=None, extra="ignore", frozen=True)
+
+    # Required, with no default: a missing ENVIRONMENT must never silently
+    # select local (relaxed) behaviour in a deployed environment.
+    environment: Environment
+    log_level: str = "INFO"
+    enable_api_docs: bool = False
+
+    postgres_host: str
+    postgres_port: Annotated[int, Field(ge=1, le=65535)] = 5432
+    postgres_db: str = "central_iam"
+    postgres_user: str = "central_iam_runtime"
+    postgres_password: SecretStr
+    # verify-full outside local (enforced below): encrypts and authenticates the server.
+    postgres_sslmode: PostgresSslMode = "verify-full"
+    db_pool_min_size: Annotated[int, Field(ge=1)] = 1
+    db_pool_max_size: Annotated[int, Field(ge=1)] = 10
+    db_connect_timeout_seconds: Annotated[float, Field(gt=0)] = 5.0
+
+    redis_url: SecretStr
+    redis_timeout_seconds: Annotated[float, Field(gt=0)] = 2.0
+
+    @field_validator("postgres_user")
+    @classmethod
+    def _reject_privileged_db_user(cls, value: str) -> str:
+        if value in FORBIDDEN_DB_USERS:
+            raise ValueError(
+                f"POSTGRES_USER={value!r} is a privileged account; "
+                "the API must connect as the least-privilege runtime role"
+            )
+        return value
+
+    @field_validator("log_level")
+    @classmethod
+    def _normalise_log_level(cls, value: str) -> str:
+        level = value.upper()
+        if level not in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+            raise ValueError(f"unsupported log level {value!r}")
+        return level
+
+    @model_validator(mode="after")
+    def _require_tls_outside_local(self) -> Self:
+        # SDD §15.1: TLS for internal sensitive traffic. Only a developer
+        # machine may talk to PostgreSQL/Redis in plaintext.
+        if self.environment is Environment.LOCAL:
+            return self
+        if self.postgres_sslmode != "verify-full":
+            raise ValueError(
+                f"POSTGRES_SSLMODE must be 'verify-full' in {self.environment.value}, "
+                f"got {self.postgres_sslmode!r}"
+            )
+        if not self.redis_url.get_secret_value().startswith("rediss://"):
+            raise ValueError(f"REDIS_URL must use TLS (rediss://) in {self.environment.value}")
+        return self
+
+    @property
+    def is_local(self) -> bool:
+        """Whether this is a developer machine."""
+        return self.environment is Environment.LOCAL
+
+    @property
+    def api_docs_enabled(self) -> bool:
+        """Interactive docs are only ever served in local development."""
+        return self.enable_api_docs and self.is_local
+
+    def postgres_conninfo(self) -> str:
+        """Return a libpq connection string. Contains the password: never log it."""
+        parts = {
+            "host": self.postgres_host,
+            "port": str(self.postgres_port),
+            "dbname": self.postgres_db,
+            "user": self.postgres_user,
+            "password": self.postgres_password.get_secret_value(),
+            "sslmode": self.postgres_sslmode,
+            "connect_timeout": str(max(1, round(self.db_connect_timeout_seconds))),
+            "application_name": "central-iam-api",
+        }
+        return " ".join(f"{key}={_quote_conninfo(value)}" for key, value in parts.items())
+
+
+def _quote_conninfo(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace("'", "\\'")
+    return f"'{escaped}'"
+
+
+class ConfigurationError(RuntimeError):
+    """Settings are missing or invalid. The message never contains input values."""
+
+
+def describe_validation_error(exc: ValidationError) -> str:
+    """Summarise a settings error by field and reason only.
+
+    Pydantic's default message echoes the raw input, which would print secrets
+    such as POSTGRES_PASSWORD into logs.
+    """
+    problems = [
+        f"{'.'.join(str(part) for part in err['loc']) or 'settings'}: {err['msg']}"
+        for err in exc.errors(include_input=False, include_url=False, include_context=False)
+    ]
+    return "invalid configuration: " + "; ".join(problems)
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Load settings once from the process environment.
+
+    Raises:
+        ConfigurationError: If settings are missing or invalid (no values echoed).
+    """
+    try:
+        return Settings()
+    except ValidationError as exc:
+        # `from None` drops the original exception, whose text contains the input.
+        raise ConfigurationError(describe_validation_error(exc)) from None
