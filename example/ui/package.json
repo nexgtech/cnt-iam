@@ -1,8 +1,8 @@
 {
-  "name": "sample-ui",
+  "name": "iam-platform-insights",
   "version": "0.1.0",
   "private": true,
-  "description": "Sample enterprise React UI (static, no IAM integration yet)",
+  "description": "IAM Platform Insights: Central IAM platform metrics dashboard (static sample data, no IAM integration yet)",
   "type": "module",
   "dependencies": {
     "react": "^19.3.1",

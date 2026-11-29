@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavBar, type Page, type Theme } from "./components/NavBar.tsx";
 import { Dashboard } from "./pages/Dashboard.tsx";
-import { Home } from "./pages/Home.tsx";
 import { Profile } from "./pages/Profile.tsx";
 import { SignedOut } from "./pages/SignedOut.tsx";
 import { SAMPLE_USER } from "./user.ts";
@@ -51,7 +50,6 @@ export function App() {
       />
       <main className={page === "dashboard" ? "content wide" : "content"}>
         {page === "dashboard" && <Dashboard />}
-        {page === "home" && <Home user={SAMPLE_USER} />}
         {page === "profile" && <Profile user={SAMPLE_USER} />}
       </main>
     </>

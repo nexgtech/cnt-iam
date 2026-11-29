@@ -34,7 +34,8 @@ export function LineChart({ dates, series, height = 260, area = false, formatVal
 
   // Direct end labels only when the series separate at the right edge (and ≤ 4 series).
   // A single series labels only its end value; its name is in the card title.
-  const endLabelWidth = series.length === 1 ? 56 : series.length <= 4 ? 132 : 0;
+  // On narrow charts, named end labels would squeeze the plot: the legend and tooltip carry names.
+  const endLabelWidth = series.length === 1 ? 56 : series.length <= 4 && width >= 520 ? 132 : 0;
   const plotW = Math.max(0, width - MARGIN.left - MARGIN.right - endLabelWidth);
   const plotH = height - MARGIN.top - MARGIN.bottom;
   const n = dates.length;
@@ -45,7 +46,9 @@ export function LineChart({ dates, series, height = 260, area = false, formatVal
   const labelsFit = endLabelWidth > 0 && ends.every((e, i) => i === 0 || e.y - (ends[i - 1]?.y ?? 0) >= LABEL_GAP);
 
   const xTickCount = Math.max(2, Math.min(7, Math.floor(plotW / 90)));
-  const xTicks = n <= 1 ? [0] : [...new Set(Array.from({ length: xTickCount }, (_, i) => Math.round((i * (n - 1)) / (xTickCount - 1))))];
+  const showMiddleTicks = plotW >= 160;
+  const xTicks = n <= 1 ? [0] : [...new Set(Array.from({ length: xTickCount }, (_, i) => Math.round((i * (n - 1)) / (xTickCount - 1))))]
+  const visibleXTicks = showMiddleTicks ? xTicks : xTicks.filter((i) => i === 0 || i === n - 1);
 
   const path = (values: number[]): string => values.map((v, i) => `${i === 0 ? "M" : "L"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
 
@@ -90,7 +93,7 @@ export function LineChart({ dates, series, height = 260, area = false, formatVal
               </text>
             </g>
           ))}
-          {xTicks.map((i) => (
+          {visibleXTicks.map((i) => (
             <text key={i} className="tick" x={x(i)} y={height - 8} textAnchor={i === 0 ? "start" : i === n - 1 ? "end" : "middle"}>
               {formatDate(dates[i] ?? "")}
             </text>

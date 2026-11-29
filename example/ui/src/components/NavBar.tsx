@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { initials, type User } from "../user.ts";
 
-export type Page = "dashboard" | "home" | "profile";
+export type Page = "dashboard" | "profile";
 export type Theme = "light" | "dark";
 
 interface NavBarProps {
@@ -15,8 +15,6 @@ interface NavBarProps {
 
 const TABS: { id: Page; label: string }[] = [
   { id: "dashboard", label: "Dashboard" },
-  { id: "home", label: "Home" },
-  { id: "profile", label: "Profile" },
 ];
 
 export function NavBar({ user, page, onNavigate, onLogout, theme, onToggleTheme }: NavBarProps) {
@@ -42,7 +40,10 @@ export function NavBar({ user, page, onNavigate, onLogout, theme, onToggleTheme 
 
   return (
     <header className="navbar">
-      <span className="brand">Sample Enterprise App</span>
+      <span className="brand">
+        <span className="brand-mark" aria-hidden="true">◆</span>
+        <span className="brand-name">IAM Platform Insights</span>
+      </span>
       <nav className="tabs" aria-label="Main">
         {TABS.map((tab) => (
           <button

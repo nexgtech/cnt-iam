@@ -66,7 +66,8 @@ export function Dashboard() {
               className={filter.days === r.days ? "on" : ""}
               onClick={() => setFilter((f) => ({ ...f, days: r.days }))}
             >
-              {r.label}
+              <span className="range-long">{r.label}</span>
+              <span className="range-short">{r.label.replace("Last ", "")}</span>
             </button>
           ))}
         </div>
