@@ -18,7 +18,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated, Any, Final
 from uuid import UUID
 
 from fastapi import Request, Security
@@ -124,6 +124,7 @@ class AdminPrincipal:
 _ACCESS_SQL = """
 SELECT t.status AS tenant_status,
        p.status AS principal_status,
+       p.principal_type,
        m.status AS membership_status,
        m.expires_at IS NOT NULL AND m.expires_at <= now() AS membership_expired,
        ARRAY(
@@ -163,10 +164,14 @@ class AdminAuthorizer:
         *,
         database: Database,
         validator: AccessTokenValidator,
+        allowed_client_ids: frozenset[str],
         clock: Callable[[], float] = time.time,
     ) -> None:
+        if not allowed_client_ids:
+            raise ValueError("at least one admin client_id must be allowed")
         self._database = database
         self._validator = validator
+        self._allowed_client_ids = allowed_client_ids
         self._clock = clock
         self._platform_tenant_id: UUID | None = None
 
@@ -197,6 +202,11 @@ class AdminAuthorizer:
         )
 
         platform_tenant_id = await self._platform_tenant()
+        # Only the admin console may wield admin-audience tokens (defence in
+        # depth on top of issuance rules).
+        if claims.client_id not in self._allowed_client_ids:
+            await self._record_denial(claims, capability, "admin_client_not_allowed")
+            raise _forbidden()
         if claims.tenant_id != platform_tenant_id:
             await self._record_denial(claims, capability, "not_platform_tenant")
             raise _forbidden()
@@ -314,18 +324,24 @@ class AdminAuthorizer:
             logger.exception("failed to record admin access denial", extra={"reason": reason})
 
 
+# Evaluated in order; the first failing check is the recorded reason.
+_ACCESS_CHECKS: tuple[tuple[str, Callable[[dict[str, Any]], bool]], ...] = (
+    ("platform_tenant_inactive", lambda r: r["tenant_status"] == "ACTIVE"),
+    ("principal_inactive", lambda r: r["principal_status"] == "ACTIVE"),
+    # Administrators are people (SDD §13.2); service principals never administer.
+    ("principal_not_human", lambda r: r["principal_type"] == "HUMAN"),
+    (
+        "membership_inactive",
+        lambda r: r["membership_status"] == "ACTIVE" and not r["membership_expired"],
+    ),
+    ("no_admin_role", lambda r: bool(r["roles"])),
+)
+
+
 def _denial_reason(row: object) -> str | None:
     if not isinstance(row, dict):
         return "platform_tenant_not_found"
-    if row["tenant_status"] != "ACTIVE":
-        return "platform_tenant_inactive"
-    if row["principal_status"] != "ACTIVE":
-        return "principal_inactive"
-    if row["membership_status"] != "ACTIVE" or row["membership_expired"]:
-        return "membership_inactive"
-    if not row["roles"]:
-        return "no_admin_role"
-    return None
+    return next((reason for reason, ok in _ACCESS_CHECKS if not ok(row)), None)
 
 
 _BEARER_SCHEME = HTTPBearer(

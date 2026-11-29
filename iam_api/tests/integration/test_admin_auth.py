@@ -300,3 +300,29 @@ async def test_revocation_takes_effect_on_next_request(
         (principal,),
     )
     assert (await client.get("/iam/api/v1/admin/me", headers=headers)).status_code == 403
+
+
+async def test_non_console_client_is_denied(
+    client: httpx.AsyncClient,
+    platform: Platform,
+    make_admin: AdminFactory,
+    superuser: psycopg.Connection[Any],
+) -> None:
+    principal = make_admin("PLATFORM_ADMIN")
+    response = await client.get(
+        "/iam/api/v1/admin/me", headers=bearer(platform, principal, client_id="some-other-app")
+    )
+    assert response.status_code == 403
+    assert last_denial(superuser, principal) == "admin_client_not_allowed"
+
+
+async def test_service_principal_cannot_administer(
+    client: httpx.AsyncClient,
+    platform: Platform,
+    make_admin: AdminFactory,
+    superuser: psycopg.Connection[Any],
+) -> None:
+    principal = make_admin("PLATFORM_ADMIN", principal_type="SERVICE")
+    response = await client.get("/iam/api/v1/admin/me", headers=bearer(platform, principal))
+    assert response.status_code == 403
+    assert last_denial(superuser, principal) == "principal_not_human"

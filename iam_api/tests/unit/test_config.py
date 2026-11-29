@@ -45,6 +45,8 @@ def test_docs_are_only_enabled_locally() -> None:
         postgres_sslmode="verify-full",
         redis_url=SecretStr("rediss://cache:6380/0"),
         iam_issuer="https://iam.example.com/iam",
+        trusted_proxies="10.0.0.0/8",
+        admin_client_ids="admin-console",
     )
     assert not staging.api_docs_enabled
     assert not make_settings(enable_api_docs=False).api_docs_enabled
@@ -61,6 +63,8 @@ def test_settings_load_from_environment(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("ENVIRONMENT", "local")
     monkeypatch.setenv("POSTGRES_HOST", "db.internal")
     monkeypatch.setenv("IAM_ISSUER", "https://iam.example.com/iam")
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("ADMIN_CLIENT_IDS", "admin-console")
     monkeypatch.setenv("POSTGRES_PASSWORD", "from-env")
     monkeypatch.setenv("REDIS_URL", "redis://cache:6379/0")
     try:
@@ -84,6 +88,8 @@ def test_environment_has_no_default(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("ENVIRONMENT", raising=False)
     monkeypatch.setenv("POSTGRES_HOST", "db.internal")
     monkeypatch.setenv("IAM_ISSUER", "https://iam.example.com/iam")
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("ADMIN_CLIENT_IDS", "admin-console")
     monkeypatch.setenv("POSTGRES_PASSWORD", "x")
     monkeypatch.setenv("REDIS_URL", "rediss://cache:6380/0")
     with pytest.raises(ValidationError, match="environment"):
@@ -122,6 +128,8 @@ def test_deployed_environment_with_tls_is_accepted() -> None:
         postgres_sslmode="verify-full",
         redis_url=SecretStr("rediss://cache:6380/0"),
         iam_issuer="https://iam.example.com/iam",
+        trusted_proxies="10.0.0.0/8",
+        admin_client_ids="admin-console",
     )
     assert not settings.is_local
     assert "sslmode='verify-full'" in settings.postgres_conninfo()
@@ -136,6 +144,8 @@ def test_default_sslmode_is_verify_full(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("POSTGRES_HOST", "db.internal")
     monkeypatch.setenv("IAM_ISSUER", "https://iam.example.com/iam")
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("ADMIN_CLIENT_IDS", "admin-console")
     monkeypatch.setenv("POSTGRES_PASSWORD", "x")
     monkeypatch.setenv("REDIS_URL", "rediss://cache:6380/0")
     monkeypatch.delenv("POSTGRES_SSLMODE", raising=False)
@@ -152,6 +162,8 @@ def test_configuration_errors_never_echo_input_values(monkeypatch: pytest.Monkey
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("POSTGRES_HOST", "db.internal")
     monkeypatch.setenv("IAM_ISSUER", "https://iam.example.com/iam")
+    monkeypatch.setenv("TRUSTED_PROXIES", "10.0.0.0/8")
+    monkeypatch.setenv("ADMIN_CLIENT_IDS", "admin-console")
     monkeypatch.setenv("POSTGRES_PASSWORD", "pw")  # short, so a default repr would show it
     monkeypatch.setenv("REDIS_URL", "redis://user:redis-secret@cache:6379/0")
     try:
@@ -219,5 +231,7 @@ def test_admin_audience_and_dev_key_trust() -> None:
         postgres_sslmode="verify-full",
         redis_url=SecretStr("rediss://cache:6380/0"),
         iam_issuer="https://iam.example.com/iam",
+        trusted_proxies="10.0.0.0/8",
+        admin_client_ids="admin-console",
     )
     assert not deployed.trust_dev_signing_keys

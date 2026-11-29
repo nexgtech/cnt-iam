@@ -62,6 +62,33 @@ class Settings(BaseSettings):
     # trailing slash; it must never change once clients are configured.
     iam_issuer: str
 
+    # Largest request body accepted (Blueprint §15.1). Larger bodies get 413.
+    max_request_body_bytes: Annotated[int, Field(ge=1024, le=10 * 1024 * 1024)] = 1024 * 1024
+
+    # Comma-separated IPs/CIDRs of the reverse proxies (ingress) whose
+    # X-Forwarded-For/Proto headers are trusted, so audit records the real
+    # client IP. Required outside local; '*' is never accepted.
+    trusted_proxies: str | None = None
+
+    # Comma-separated client_ids allowed to call the admin API (the admin
+    # console). Required outside local. Locally defaults to the dev signer's client.
+    admin_client_ids: str | None = None
+
+    @field_validator("trusted_proxies", "admin_client_ids")
+    @classmethod
+    def _normalise_csv(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        items = [item.strip() for item in value.split(",") if item.strip()]
+        return ",".join(items) or None
+
+    @field_validator("trusted_proxies")
+    @classmethod
+    def _no_wildcard_proxies(cls, value: str | None) -> str | None:
+        if value is not None and "*" in value:
+            raise ValueError("TRUSTED_PROXIES must list specific IPs or CIDRs, never '*'")
+        return value
+
     @field_validator("iam_issuer")
     @classmethod
     def _validate_issuer(cls, value: str) -> str:
@@ -104,7 +131,21 @@ class Settings(BaseSettings):
             raise ValueError(f"REDIS_URL must use TLS (rediss://) in {self.environment.value}")
         if not self.iam_issuer.startswith("https://"):
             raise ValueError(f"IAM_ISSUER must use https in {self.environment.value}")
+        if self.trusted_proxies is None:
+            raise ValueError(f"TRUSTED_PROXIES must be set in {self.environment.value}")
+        if self.admin_client_ids is None:
+            raise ValueError(f"ADMIN_CLIENT_IDS must be set in {self.environment.value}")
         return self
+
+    @property
+    def trusted_proxy_list(self) -> list[str]:
+        """Proxies whose forwarding headers are trusted (local default: loopback)."""
+        return (self.trusted_proxies or "127.0.0.1").split(",")
+
+    @property
+    def admin_client_id_set(self) -> frozenset[str]:
+        """Clients allowed to call the admin API (local default: the dev signer's client)."""
+        return frozenset((self.admin_client_ids or "dev-admin-console").split(","))
 
     @property
     def admin_api_audience(self) -> str:

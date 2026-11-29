@@ -61,6 +61,17 @@ BEGIN
   END;
 END $$;
 
+-- Migration history (written by app.ops.migrate). One row per applied DDL
+-- script with its SHA-256, so edited or out-of-order scripts are refused.
+CREATE TABLE IF NOT EXISTS central_iam.schema_migrations (
+  filename text PRIMARY KEY CHECK (filename ~ '^[0-9]{3}_[a-z0-9_]+\.sql$'),
+  checksum_sha256 char(64) NOT NULL CHECK (checksum_sha256 ~ '^[0-9a-f]{64}$'),
+  applied_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  applied_by text NOT NULL DEFAULT session_user
+);
+CREATE TRIGGER trg_schema_migrations_append_only BEFORE UPDATE OR DELETE ON central_iam.schema_migrations
+  FOR EACH ROW EXECUTE FUNCTION central_iam.prevent_mutation();
+
 CREATE OR REPLACE FUNCTION central_iam.current_actor_principal_id()
 RETURNS uuid LANGUAGE plpgsql STABLE
 SET search_path = pg_catalog

@@ -1,27 +1,32 @@
 #!/usr/bin/env bash
-# Apply the Central IAM DDL (migrations/000-010) to the local Compose PostgreSQL,
-# then enable the local runtime login. Fresh databases only: the scripts are a
-# baseline, not re-runnable migrations.
+# Apply pending DDL scripts (migrations/NNN_*.sql) to the local Compose
+# PostgreSQL with app.ops.migrate, then enable the local runtime login.
+#
+# Incremental and safe to re-run: already-applied scripts are skipped, and an
+# edited applied script or an out-of-order new one stops the run.
 #
 # Usage (from the repository root or iam_api/):
-#   RUNTIME_DB_PASSWORD=... iam_api/scripts/apply_ddl.sh
+#   iam_api/scripts/apply_ddl.sh
 #
-# Environment:
-#   RUNTIME_DB_PASSWORD   required; password for the local central_iam_runtime login
-#   POSTGRES_SUPERUSER    default: postgres
-#   POSTGRES_DB           default: central_iam
-#   COMPOSE               default: docker-compose (falls back to "docker compose")
+# Environment (normally from ../.env):
+#   POSTGRES_SUPERUSER_PASSWORD  required; 000_roles.sql creates cluster roles
+#   RUNTIME_DB_PASSWORD          required; password for the local central_iam_runtime login
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 repo_root="$(cd "$here/.." && pwd)"
-superuser="${POSTGRES_SUPERUSER:-postgres}"
-db="${POSTGRES_DB:-central_iam}"
-
-if [[ -z "${RUNTIME_DB_PASSWORD:-}" ]]; then
-  echo "RUNTIME_DB_PASSWORD must be set (local development only)." >&2
-  exit 2
+if [[ -f "$repo_root/.env" ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source "$repo_root/.env"
+  set +a
 fi
+for var in POSTGRES_SUPERUSER_PASSWORD RUNTIME_DB_PASSWORD; do
+  if [[ -z "${!var:-}" ]]; then
+    echo "$var must be set (in .env or the shell)." >&2
+    exit 2
+  fi
+done
 
 if [[ -n "${COMPOSE:-}" ]]; then
   read -r -a compose <<<"$COMPOSE"
@@ -32,23 +37,19 @@ else
 fi
 compose+=(-f "$repo_root/docker-compose.yaml")
 
-psql_cmd=("${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -q -U "$superuser" -d "$db")
-
-existing="$("${psql_cmd[@]}" -tAc "SELECT to_regnamespace('central_iam') IS NOT NULL")"
-if [[ "$existing" == "t" ]]; then
-  echo "Schema central_iam already exists in '$db'. Reset the local volume before re-applying:" >&2
-  echo "  ${compose[*]} down -v && ${compose[*]} up -d postgres redis" >&2
-  exit 1
-fi
-
-for f in "$here"/migrations/[0-9][0-9][0-9]_*.sql; do
-  echo "Applying $(basename "$f")"
-  "${psql_cmd[@]}" -o /dev/null <"$f"
-done
+cd "$here"
+ENVIRONMENT=local \
+POSTGRES_HOST="${POSTGRES_HOST:-127.0.0.1}" \
+POSTGRES_PORT="${POSTGRES_PORT:-5432}" \
+POSTGRES_SSLMODE=disable \
+MIGRATE_DB_USER=postgres \
+MIGRATE_DB_PASSWORD="$POSTGRES_SUPERUSER_PASSWORD" \
+  uv run --quiet python -m app.ops.migrate
 
 # Local development only: let the API connect as the least-privilege runtime role.
 # Other environments enable logins through their own secret management.
 printf "ALTER ROLE central_iam_runtime LOGIN PASSWORD :'pw';\n" \
-  | "${psql_cmd[@]}" -v pw="$RUNTIME_DB_PASSWORD" -o /dev/null
+  | "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -q -U postgres -d central_iam \
+      -v pw="$RUNTIME_DB_PASSWORD" -o /dev/null
 
-echo "DDL applied. The API should connect as central_iam_runtime."
+echo "Database is up to date. The API connects as central_iam_runtime."

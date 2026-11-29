@@ -907,7 +907,7 @@ Do not make Redis the only store for sessions, refresh-token lifecycle or author
 
 ## 13.2 Existing database baseline
 
-The DDL baseline is `iam_api/migrations/000_roles.sql` to `010_functions_and_grants.sql`. It was rewritten to DDD v3.0 and verified against fresh PostgreSQL 15.20 databases on 28 November 2026: it applies cleanly and repeatably, and 57 security and integrity checks pass under the runtime role. See DDD §1 and §11. Run `iam_api/scripts/verify_ddl.sh --fresh` after every DDL change.
+The DDL baseline is `iam_api/migrations/000_roles.sql` to `010_functions_and_grants.sql`. It was rewritten to DDD v3.0 and verified against fresh PostgreSQL 15.20 databases on 28 November 2026: it applies cleanly and repeatably, and 58 security and integrity checks pass under the runtime role. See DDD §1 and §11. Run `iam_api/scripts/verify_ddl.sh --fresh` after every DDL change.
 
 Before freezing it, verify:
 
@@ -1311,7 +1311,7 @@ Deliverables:
 - DDL baseline 000–010 per DDD v3.0 §11, with `apply_ddl.sh` / `verify_ddl.sh`. **Done (28 November 2026).**
 - A database session layer that opens a transaction, calls `central_iam.set_request_context()` and never reuses context outside the transaction.
 - Health endpoints.
-- **Local quality gates (no CI yet).** One local command (for example `uv run` tasks or a Makefile) runs: format/lint, type check, unit tests, integration tests against Docker PostgreSQL/Redis, the DDL check (`verify_ddl.sh --fresh`), dependency audit and secret scan. When a CI platform is available, the pipeline runs the same commands.
+- **Local quality gates (no CI yet; container image scan and SBOM, e.g. Trivy + Syft, still to add per §15.4).** One local command (for example `uv run` tasks or a Makefile) runs: format/lint, type check, unit tests, integration tests against Docker PostgreSQL/Redis, the DDL check (`verify_ddl.sh --fresh`), dependency audit and secret scan. When a CI platform is available, the pipeline runs the same commands.
 - Partition maintenance is **not needed for local development** (the baseline has more than 12 months of runway). Schedule `ensure_event_partitions(3)` with runway alerts before the first shared environment (ADR-028).
 
 Acceptance criteria:
@@ -1336,6 +1336,10 @@ Deliverables:
 - Tenant application access and per-application user assignments.
 - Global API resource/scope catalog and tenant grants.
 - Audit recording through `record_audit_event`.
+- Platform-admin assignment API: propose (`PLATFORM_ADMIN`), approve (a different `SECURITY_ADMIN`), revoke; high-impact; no self-grant or self-approval (ADR-029).
+- Signing-key management API (`SECURITY_ADMIN`, high-impact): list, publish, activate (24 h publish lead), retire, mark compromised; every transition audited and recorded in `key_rotation_events`.
+- Session revocation API (`/tenants/{id}/sessions`, `SECURITY_ADMIN`): search, and revoke by principal or for the whole tenant, reusing the tenant-suspension revocation workflow.
+- Hardening (done): request body limit (413), trusted-proxy client IPs (`TRUSTED_PROXIES`), admin client allowlist (`ADMIN_CLIENT_IDS`), human-only administrators, database outage → 503, checksummed migration history (`app.ops.migrate`).
 - OAuth/OIDC and JOSE library review against ADR-024/025/032 (gate).
 
 Acceptance criteria:
@@ -1356,6 +1360,8 @@ Deliverables:
 - Principal mapping by (issuer, `oid`); membership modes `PREPROVISIONED` / `JIT_APP_ROLE`; guest policy.
 - Assurance mapping and step-up (ADR-022).
 - SSO session creation, cookie rotation and reuse rules (ADR-016).
+- Admin token session check: the admin authorizer verifies the token's `sid` against an active SSO session, so signing out ends admin access immediately rather than at token expiry.
+- Rate limiting (Redis) on public protocol endpoints (`/authorize`, callback, `/token`, `/introspect`) and on the admin API, per client and per source IP.
 - **Verification gate:** Entra claim behaviour confirmed and recorded in SDD §5.2.
 
 Acceptance criteria:

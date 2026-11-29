@@ -13,6 +13,7 @@ from psycopg import sql
 from app.core.config import Environment, build_conninfo
 from app.main import create_app
 from app.ops.bootstrap import AdminSpec, BootstrapError, BootstrapPlan, run_bootstrap
+from app.ops.migrate import apply_migrations
 from app.security.admin import AdminRole
 from tests.integration.conftest import MIGRATIONS, PgInfo, _insert_key, integration_settings
 from tests.tokens import SigningKey, admin_claims, mint
@@ -55,8 +56,7 @@ def fresh_db(pg: PgInfo, superuser: psycopg.Connection[Any]) -> Iterator[FreshDb
     superuser.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
     db = FreshDb(name=name, pg=pg)
     with db.superuser() as conn:
-        for script in sorted(MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql")):
-            conn.execute(script.read_text(encoding="utf-8").encode())
+        apply_migrations(conn, MIGRATIONS)
         conn.execute(
             sql.SQL("ALTER ROLE central_iam_migrator LOGIN PASSWORD {}").format(
                 sql.Literal(MIGRATOR_PASSWORD)

@@ -34,10 +34,10 @@ The v2.1 baseline had a sound tenant-consistency approach (global principals, gl
 Version 3.0 resolves these. No environment holds data yet, so the DDL in `iam_api/migrations/` was rewritten in place as a fresh-install baseline (`000`–`010`, §11) rather than extended with forward migrations. Once any shared environment holds data, every change must be a new forward script; applied scripts are never edited.
 
 **Verified state (28 November 2026).** Scripts 000–010 apply cleanly to a fresh PostgreSQL 15.20 database, and the install is repeatable on a second fresh database. The result is:
-- 29 tables plus 28 monthly event partitions (November 2026 to December 2027), giving 399 days of runway;
+- 30 tables plus 28 monthly event partitions (November 2026 to December 2027), giving 399 days of runway;
 - 16 tenant tables with forced RLS and 16 isolation policies.
 
-The 57 checks in `iam_api/tests/db/security_checks.sql` pass under the real runtime role. They cover:
+The 58 checks in `iam_api/tests/db/security_checks.sql` pass under the real runtime role. They cover:
 - catalog ownership, role attributes and the absence of `PUBLIC` grants;
 - cross-tenant read, write and update isolation, and missing or malformed context;
 - pre-tenant lookups;
@@ -395,9 +395,18 @@ Fresh-install baseline in `iam_api/migrations/`, applied in order by a superuser
 | 9 | `009_constraints_and_rls.sql` | Actor FKs and metadata triggers; integrity triggers (redirect URIs, credentials, service binding, introspection client, session lifetimes); forced RLS on 16 tables |
 | 10 | `010_functions_and_grants.sql` | `set_request_context`, `record_audit_event`, `record_auth_event`, `resolve_*` lookups, function ownership, all grants |
 
+**Applying scripts: `python -m app.ops.migrate`.** The runner keeps a checksummed history in `central_iam.schema_migrations` (created by `001`; append-only; no runtime access). On each run it applies only pending scripts and records each one as soon as it succeeds. It **refuses** if:
+- a recorded script was edited (SHA-256 mismatch);
+- a recorded script is missing from disk;
+- a new script is numbered below one already applied, or two scripts share a number;
+- the schema exists without any history.
+
+A script that fails is rolled back and not recorded. Each script runs its own transaction; `000_roles.sql` needs a superuser/DBA, and the rest run as `central_iam_owner`.
+
 Local workflow:
-- `iam_api/scripts/apply_ddl.sh` applies the scripts to the Compose database and enables the local runtime login.
+- `iam_api/scripts/apply_ddl.sh` runs the runner against the Compose database (incremental, safe to re-run) and enables the local runtime login.
 - `iam_api/scripts/verify_ddl.sh` runs the security checks; `--fresh` runs them in a throwaway container.
+- The integration tests build every database through the same runner.
 
 Once any shared environment holds data, schema changes must be new forward scripts (`011_…` onward) using expand/contract for rolling deployments. Large indexes on live tables use `CREATE INDEX CONCURRENTLY` in separate non-transactional scripts.
 

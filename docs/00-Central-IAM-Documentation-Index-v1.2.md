@@ -67,8 +67,8 @@ Use:
 
 The DDL baseline in `iam_api/migrations/` (`000_roles.sql` to `010_functions_and_grants.sql`) was rewritten to DDD v3.0 and verified on 28 November 2026 against fresh PostgreSQL 15.20 databases:
 - it applies cleanly and repeatably;
-- it produces 29 tables, 28 event partitions (399 days of runway) and 16 forced-RLS tenant tables;
-- all 57 checks in `iam_api/tests/db/security_checks.sql` pass under the runtime role (`iam_api/scripts/verify_ddl.sh --fresh`).
+- it produces 30 tables, 28 event partitions (399 days of runway) and 16 forced-RLS tenant tables;
+- all 58 checks in `iam_api/tests/db/security_checks.sql` pass under the runtime role (`iam_api/scripts/verify_ddl.sh --fresh`).
 
 Database checks alone do not prove protocol, concurrency, token-lifecycle or recovery correctness. Those are covered by later sprint tests.
 

@@ -27,5 +27,7 @@ WORKDIR /app
 COPY --from=build --chown=root:root /app/.venv /app/.venv
 USER 10001
 EXPOSE 8000
+# Proxy headers are handled in the app from TRUSTED_PROXIES, so uvicorn's own
+# handling (which defaults to trusting 127.0.0.1) is turned off.
 CMD ["uvicorn", "app.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", \
-     "--no-access-log", "--no-server-header", "--proxy-headers", "--forwarded-allow-ips", "127.0.0.1"]
+     "--no-access-log", "--no-server-header", "--no-proxy-headers"]

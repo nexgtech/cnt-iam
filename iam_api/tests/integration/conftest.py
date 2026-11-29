@@ -52,11 +52,12 @@ class PgInfo:
 
 
 def _apply_ddl(conninfo: str) -> None:
-    scripts = sorted(MIGRATIONS.glob("[0-9][0-9][0-9]_*.sql"))
-    assert scripts, f"no DDL scripts found in {MIGRATIONS}"
+    # Through the real migration runner, so it is exercised on every test run.
+    from app.ops.migrate import apply_migrations  # noqa: PLC0415
+
     with psycopg.connect(conninfo, autocommit=True) as conn:
-        for script in scripts:
-            conn.execute(script.read_text(encoding="utf-8").encode())
+        result = apply_migrations(conn, MIGRATIONS)
+        assert result.applied, "no DDL scripts were applied"
         conn.execute(
             psycopg.sql.SQL("ALTER ROLE central_iam_runtime LOGIN PASSWORD {}").format(
                 psycopg.sql.Literal(RUNTIME_PASSWORD)
@@ -182,6 +183,7 @@ def make_admin(superuser: psycopg.Connection[Any], platform: Platform) -> AdminF
     def factory(
         *roles: str,
         principal_status: str = "ACTIVE",
+        principal_type: str = "HUMAN",
         membership_status: str | None = "ACTIVE",
         membership_expires: datetime | None = None,
         assignment_status: str = "ACTIVE",
@@ -190,8 +192,9 @@ def make_admin(superuser: psycopg.Connection[Any], platform: Platform) -> AdminF
         principal = uuid4()
         with superuser.transaction():
             superuser.execute(
-                "INSERT INTO central_iam.principals (id, status) VALUES (%s, %s)",
-                (principal, principal_status),
+                "INSERT INTO central_iam.principals (id, status, principal_type) "
+                "VALUES (%s, %s, %s)",
+                (principal, principal_status, principal_type),
             )
             if membership_status is not None:
                 superuser.execute(

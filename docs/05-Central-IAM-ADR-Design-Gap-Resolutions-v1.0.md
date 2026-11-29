@@ -320,7 +320,7 @@ The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's deliv
 |---|---|---|
 | Entra ID-token claims (`acrs`, `amr`, `auth_time`, `acct`, `roles`) confirmed in a test directory for the multi-tenant application (ADR-020, ADR-022) | Identity engineering | Sprint 2 exit |
 | DDL baseline 000–010 matches DDD v3.0 (DDD §11) | Database engineering | Sprint 0 exit. **Passed 28 November 2026** |
-| Database roles, grants and `SECURITY DEFINER` audit functions verified under the runtime role (ADR-027) | Database + security | Sprint 0 exit. **Passed** (`verify_ddl.sh`, 57 checks) |
+| Database roles, grants and `SECURITY DEFINER` audit functions verified under the runtime role (ADR-027) | Database + security | Sprint 0 exit. **Passed** (`verify_ddl.sh`, 58 checks) |
 | Partition runway ≥ 12 months (ADR-028) | Database engineering | Sprint 0 exit. **Passed** (399 days) |
 | Partition maintenance job and runway alerts running (ADR-028) | Platform operations | Before the first shared environment |
 | OAuth/OIDC library selection reviewed against ADR-024/025/032 (RS256, `at+jwt`, `private_key_jwt` audience rule, RFC 9207, back-channel logout) | Security architecture | Sprint 1 exit |

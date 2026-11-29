@@ -16,6 +16,8 @@ Settings are environment variables; see `app/core/config.py`.
 - `ENVIRONMENT` is **required** (`local`, `integration`, `qa`, `staging`, `production`). There is no default, so a deployment can't silently run in local mode.
 - Outside `local`, startup fails unless `POSTGRES_SSLMODE=verify-full` (the default) and `REDIS_URL` uses `rediss://`.
 - API docs are served only when `ENVIRONMENT=local` and `ENABLE_API_DOCS=true`.
+- Outside `local`, `TRUSTED_PROXIES` (ingress IPs/CIDRs whose `X-Forwarded-*` headers are trusted, never `*`) and `ADMIN_CLIENT_IDS` (the admin console's client IDs) are also required.
+- `MAX_REQUEST_BODY_BYTES` defaults to 1 MiB; larger requests get `413`.
 - Invalid configuration fails startup with field names and reasons only. Values such as passwords are never printed.
 
 ## Layout
@@ -141,7 +143,9 @@ To check DDL changes without touching your local data, run
 `iam_api/scripts/verify_ddl.sh --fresh`. It applies everything to a
 throwaway `postgres:15` container, runs the checks and removes the container.
 
-The scripts are a baseline, not re-runnable migrations. To start over, reset the
+`apply_ddl.sh` is incremental: it uses `python -m app.ops.migrate`, which records
+each script's SHA-256 in `central_iam.schema_migrations`, skips what is already
+applied, and refuses edited or out-of-order scripts. To start over, reset the
 local volume: `docker-compose down -v`. A volume created by an earlier version of
 `docker-compose.yaml`, where `central_iam_owner` was the superuser, must be
 reset this way before applying the new DDL.

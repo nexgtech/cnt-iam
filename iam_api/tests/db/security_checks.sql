@@ -58,6 +58,10 @@ SELECT pg_temp.expect(
   AND NOT has_table_privilege('central_iam_runtime', 'central_iam.audit_events', 'SELECT'),
   'runtime has no direct access to event/outbox tables');
 SELECT pg_temp.expect(
+  NOT has_table_privilege('central_iam_runtime', 'central_iam.schema_migrations', 'SELECT')
+  AND NOT has_table_privilege('central_iam_runtime', 'central_iam.schema_migrations', 'INSERT'),
+  'runtime cannot read or write the migration history');
+SELECT pg_temp.expect(
   NOT has_table_privilege('central_iam_runtime', 'central_iam.tenant_memberships', 'TRUNCATE')
   AND NOT has_table_privilege('central_iam_runtime', 'central_iam.tenant_memberships', 'DELETE'),
   'runtime cannot truncate/delete memberships');

@@ -20,6 +20,7 @@ def make_settings(**overrides: Any) -> Settings:
         "db_connect_timeout_seconds": 1.0,
         "redis_timeout_seconds": 0.5,
         "iam_issuer": "http://localhost:8000/iam",
+        "admin_client_ids": "admin-console,dev-admin-console",
     }
     values.update(overrides)
     return Settings(**values)

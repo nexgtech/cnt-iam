@@ -5,15 +5,19 @@ Protocol endpoints (``/iam/token`` etc.) will use OAuth error bodies (RFC 6749
 Responses never echo submitted values, internal exceptions or stack traces.
 """
 
+import logging
 from http import HTTPStatus
 from typing import Any
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.request_context import current_correlation_id
+
+logger = logging.getLogger(__name__)
 
 PROBLEM_JSON = "application/problem+json"
 _ERROR_TYPE_BASE = "https://iam.example.com/errors/"
@@ -89,6 +93,17 @@ async def _validation_error(_: Request, exc: Exception) -> JSONResponse:
     return problem(422, "VALIDATION_FAILED", "The request is not valid.", {"errors": fields})
 
 
+async def _database_unavailable(_: Request, exc: Exception) -> JSONResponse:
+    # Pool exhausted (PoolTimeout), database unreachable, server restart or a
+    # statement timeout: a transient dependency failure, not a server bug.
+    logger.warning("database unavailable", extra={"error": type(exc).__name__})
+    response = problem(
+        503, "SERVICE_UNAVAILABLE", "The service is temporarily unavailable. Retry shortly."
+    )
+    response.headers["Retry-After"] = "5"
+    return response
+
+
 def install_error_handlers(app: FastAPI) -> None:
     """Register handlers for expected errors.
 
@@ -98,3 +113,5 @@ def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ApiError, _api_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(RequestValidationError, _validation_error)
+    # psycopg_pool.PoolTimeout subclasses psycopg.OperationalError.
+    app.add_exception_handler(psycopg.OperationalError, _database_unavailable)

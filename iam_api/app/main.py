@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 import psycopg
 from fastapi import FastAPI
 from psycopg_pool import PoolTimeout
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.api import admin, health
 from app.core.cache import Cache
@@ -15,6 +16,7 @@ from app.core.database import Database
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
 from app.domains.tenants.dns import DnsPythonTxtResolver
+from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.middleware.unhandled_errors import UnhandledErrorMiddleware
@@ -88,6 +90,7 @@ def create_app(
         validator=AccessTokenValidator(
             issuer=settings.iam_issuer, audience=settings.admin_api_audience, keys=keys
         ),
+        allowed_client_ids=settings.admin_client_id_set,
     )
 
     install_error_handlers(app)
@@ -95,6 +98,7 @@ def create_app(
     app.include_router(admin.router)
 
     # Added innermost first; the last one added is the outermost.
+    app.add_middleware(RequestBodyLimitMiddleware, max_bytes=settings.max_request_body_bytes)
     app.add_middleware(UnhandledErrorMiddleware)
     app.add_middleware(
         SecurityHeadersMiddleware,
@@ -102,4 +106,7 @@ def create_app(
         docs_prefixes=(DOCS_URL, OPENAPI_URL) if docs_enabled else (),
     )
     app.add_middleware(CorrelationIdMiddleware)
+    # Outermost: resolve the real client IP/scheme from trusted proxies only
+    # (uvicorn's own proxy handling is disabled in the Dockerfile).
+    app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_list)
     return app
