@@ -1,0 +1,24 @@
+{
+  "Servers": {
+    "1": {
+      "Name": "Central IAM (postgres superuser, bypasses RLS)",
+      "Group": "Central IAM - local",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "central_iam",
+      "Username": "postgres",
+      "SSLMode": "disable",
+      "Comment": "Local development only. Superusers bypass row-level security, so every tenant's rows are visible. Password: POSTGRES_SUPERUSER_PASSWORD from .env."
+    },
+    "2": {
+      "Name": "Central IAM (central_iam_runtime, RLS applied)",
+      "Group": "Central IAM - local",
+      "Host": "postgres",
+      "Port": 5432,
+      "MaintenanceDB": "central_iam",
+      "Username": "central_iam_runtime",
+      "SSLMode": "disable",
+      "Comment": "Sees exactly what the API sees. Tenant tables return no rows until you run: SELECT central_iam.set_request_context('<tenant-uuid>'); inside a transaction. Password: RUNTIME_DB_PASSWORD from .env."
+    }
+  }
+}

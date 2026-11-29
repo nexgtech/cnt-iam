@@ -72,9 +72,36 @@ services:
     networks:
       - iam_backend
 
+  # Local database browser: http://localhost:5050 (loopback only).
+  # Login: PGADMIN_EMAIL / PGADMIN_PASSWORD from .env. If PGADMIN_PASSWORD is
+  # unset, only this container refuses to start; the rest of the stack is unaffected.
+  # Two connections are pre-registered (tools/pgadmin/servers.json): the
+  # postgres superuser (bypasses RLS, sees all tenants) and central_iam_runtime
+  # (sees exactly what the API sees). pgAdmin prompts for their passwords.
+  pgadmin:
+    image: dpage/pgadmin4:9.19@sha256:3591b3d02910dcd817dec6fcaa681c278ba6966945283dd0ea0042731c330c83
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@centraliam.dev}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-}
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+      PGADMIN_CONFIG_UPGRADE_CHECK_ENABLED: "False"
+      PGADMIN_DISABLE_POSTFIX: "true"
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      - ./tools/pgadmin/servers.json:/pgadmin4/servers.json:ro
+    ports:
+      - "127.0.0.1:5050:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - iam_backend
+
 networks:
   iam_backend:
     driver: bridge
 
 volumes:
   postgres_data:
+  pgadmin_data:
