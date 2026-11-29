@@ -96,6 +96,13 @@ class Settings(BaseSettings):
     # trailing slash; it must never change once clients are configured.
     iam_issuer: str
 
+    # Requests per minute (ADR-040). Per source IP, and per client where listed.
+    rate_limit_authorize_per_ip: Annotated[int, Field(ge=1, le=1_000_000)] = 60
+    rate_limit_authorize_per_client: Annotated[int, Field(ge=1, le=1_000_000)] = 1200
+    rate_limit_callback_per_ip: Annotated[int, Field(ge=1, le=1_000_000)] = 60
+    rate_limit_admin_per_ip: Annotated[int, Field(ge=1, le=1_000_000)] = 600
+    rate_limit_admin_per_client: Annotated[int, Field(ge=1, le=1_000_000)] = 3000
+
     # Largest request body accepted (Blueprint §15.1). Larger bodies get 413.
     max_request_body_bytes: Annotated[int, Field(ge=1024, le=10 * 1024 * 1024)] = 1024 * 1024
 

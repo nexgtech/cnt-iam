@@ -18,11 +18,13 @@ from app.core.database import Database
 from app.core.errors import install_error_handlers
 from app.core.key_vault import KeyVaultSecretStore, build_credential
 from app.core.logging import configure_logging
+from app.core.rate_limit import RateLimiter
 from app.core.secret_resolver import SecretResolver
 from app.domains.federation.entra import EntraDirectory, EntraTokenValidator
 from app.domains.tenants.dns import DnsPythonTxtResolver
 from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware
+from app.middleware.rate_limit import RateLimitMiddleware, RateLimits
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.middleware.unhandled_errors import UnhandledErrorMiddleware
 from app.protocol.transactions import TransactionStore
@@ -94,6 +96,7 @@ def create_app(
     integrations = _Integrations.build(settings, redis_cache)
     integrations.attach(app)
 
+    rate_limiter = RateLimiter(redis_cache.client)
     keys = DatabaseKeyResolver(db, trust_dev_keys=settings.trust_dev_signing_keys)
     app.state.key_resolver = keys
     app.state.admin_authorizer = AdminAuthorizer(
@@ -102,6 +105,8 @@ def create_app(
             issuer=settings.iam_issuer, audience=settings.admin_api_audience, keys=keys
         ),
         allowed_client_ids=settings.admin_client_id_set,
+        rate_limiter=rate_limiter,
+        client_rate_limit=settings.rate_limit_admin_per_client,
     )
 
     install_error_handlers(app)
@@ -113,6 +118,18 @@ def create_app(
     # Added innermost first; the last one added is the outermost.
     app.add_middleware(RequestBodyLimitMiddleware, max_bytes=settings.max_request_body_bytes)
     app.add_middleware(UnhandledErrorMiddleware)
+    # Inside the proxy-header and correlation middleware: real client IP, and
+    # 429 pages carry the correlation ID and security headers (ADR-040).
+    app.add_middleware(
+        RateLimitMiddleware,
+        limiter=rate_limiter,
+        limits=RateLimits(
+            authorize_per_ip=settings.rate_limit_authorize_per_ip,
+            authorize_per_client=settings.rate_limit_authorize_per_client,
+            callback_per_ip=settings.rate_limit_callback_per_ip,
+            admin_per_ip=settings.rate_limit_admin_per_ip,
+        ),
+    )
     app.add_middleware(
         SecurityHeadersMiddleware,
         hsts=not settings.is_local,

@@ -61,6 +61,7 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 | ADR-037 | Admin audit search through a `SECURITY DEFINER` function owned by the audit-reader role | Accepted |
 | ADR-038 | JWT/JOSE library: PyJWT for all parsing and verification; Key Vault–signed compact JWS (ADR-039); client-assertion profile | Accepted |
 | ADR-039 | Azure Key Vault (with AKS Workload Identity) replaces HashiCorp Vault for secrets, signing keys and certificates | Accepted |
+| ADR-040 | Rate limiting: Redis fixed-window counters per source IP and per client; protocol endpoints fail closed, the admin API fails open | Accepted |
 
 ---
 
@@ -427,6 +428,28 @@ These are pinned as library-contract tests (`tests/unit/test_jwt_library_contrac
 **Consequences.** No secret-store credential to protect; HSM custody for signing keys; native expiry for customer secrets. Central IAM becomes Azure-specific for key custody: the secret store and signer stay behind two small interfaces so this could change again. Local development needs either no Azure at all (`env:` and the dev signer) or a dev Key Vault. Migration `014` replaces `vault:` with `akv:` in the identity-provider secret-reference check.
 
 ---
+
+### ADR-040 — Rate limiting
+
+**Context.** The Blueprint (Sprint 2) and SDD §14 require rate limits on public protocol endpoints and the admin API, per client and per source IP, but no limits, algorithm or Redis-failure behaviour were decided (SDD §16 says only "according to policy").
+
+**Decision.**
+- **Algorithm.** Fixed one-minute windows in Redis: an atomic `INCR` + `EXPIRE` (one Lua script) per key. Keys hold a SHA-256 of the IP or client identifier, never the raw value. Redis stays the only shared store; there is no in-process fallback, so every replica sees the same counts.
+- **Source IP** is `request.client.host` after `ProxyHeadersMiddleware`, which trusts `X-Forwarded-For` only from `TRUSTED_PROXIES`. A browser can't spoof it.
+- **Default limits (per minute, configurable):**
+
+| Endpoint group | Per source IP | Per client |
+|---|---|---|
+| `/iam/authorize`, `/iam/authorize/organization` | 60 | 1200 (the `client_id` query value; counted only when the IP is under its limit) |
+| `/iam/callback/*` | 60 | — (the client is inside the transaction) |
+| Admin API `/iam/api/v1/admin/*` | 600 | 3000 (the validated token's `client_id`) |
+| `/iam/token`, `/iam/introspect` | Sprint 3, same mechanism | Sprint 3 |
+
+- **Response.** `429` with `Retry-After` (seconds to the next window). Browser endpoints get the generic sign-in error page, never a redirect (the client isn't validated yet). The admin API gets problem+json `RATE_LIMITED`. A warning is logged with the group and limit type only, never the IP or client ID.
+- **Redis unavailable.** Protocol endpoints **fail closed** with `503`: they need Redis for the authorization transaction anyway (SDD §16). The admin API **fails open** and logs an error: every admin request is still authenticated and authorized online against PostgreSQL (ADR-029), and the admin API is the recovery path during an incident.
+- Health and JWKS endpoints are not limited here; the ingress protects them.
+
+**Consequences.** A per-client limit can be exhausted by traffic for that client from many IPs; the per-client limits are deliberately high and sit behind the per-IP limits. Limits are settings (`RATE_LIMIT_*`), so environments can tune them without a code change.
 
 ## 3. Pre-implementation verification gates
 

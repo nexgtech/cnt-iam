@@ -31,6 +31,7 @@ from psycopg.types.json import Jsonb
 
 from app.core.database import Database
 from app.core.errors import ApiError
+from app.core.rate_limit import RateLimiter, RateLimiterUnavailableError
 from app.security.assurance import AssuranceLevel
 from app.security.tokens import AccessTokenClaims, AccessTokenValidator, InvalidTokenError
 
@@ -178,6 +179,8 @@ class AdminAuthorizer:
         validator: AccessTokenValidator,
         allowed_client_ids: frozenset[str],
         clock: Callable[[], float] = time.time,
+        rate_limiter: RateLimiter | None = None,
+        client_rate_limit: int = 3000,
     ) -> None:
         if not allowed_client_ids:
             raise ValueError("at least one admin client_id must be allowed")
@@ -185,6 +188,8 @@ class AdminAuthorizer:
         self._validator = validator
         self._allowed_client_ids = allowed_client_ids
         self._clock = clock
+        self._rate_limiter = rate_limiter
+        self._client_rate_limit = client_rate_limit
         self._platform_tenant_id: UUID | None = None
 
     async def authorize(
@@ -201,6 +206,7 @@ class AdminAuthorizer:
             ApiError: 401 (missing/invalid token, step-up needed) or 403 (not permitted).
         """
         claims = await self._authenticate(authorization)
+        await self._check_client_rate(claims)
 
         if not claims.scopes & REQUIRED_SCOPES[capability]:
             raise ApiError(
@@ -274,6 +280,31 @@ class AdminAuthorizer:
         except InvalidTokenError as exc:
             logger.info("admin token rejected", extra={"reason": str(exc)})
             raise _unauthenticated("invalid_token", "The access token is invalid") from None
+
+    async def _check_client_rate(self, claims: AccessTokenClaims) -> None:
+        """ADR-040: per admin client, after the token is validated. Fails open."""
+        if self._rate_limiter is None:
+            return
+        try:
+            decision = await self._rate_limiter.hit(
+                "admin:client", claims.client_id, self._client_rate_limit
+            )
+        except RateLimiterUnavailableError as exc:
+            reason = str(exc)
+            decision = None
+        if decision is None:
+            logger.error(
+                "rate limiter unavailable; admin request allowed", extra={"reason": reason}
+            )
+            return
+        if not decision.allowed:
+            logger.warning("rate limit exceeded", extra={"group": "admin", "limit_type": "client"})
+            raise ApiError(
+                429,
+                "RATE_LIMITED",
+                "Too many requests. Retry after the time given.",
+                headers={"Retry-After": str(decision.retry_after)},
+            )
 
     def require_recent_authentication(self, admin: AdminPrincipal) -> None:
         """Step-up check for operations that are high-impact only for some inputs

@@ -189,6 +189,20 @@ Try it: sign in once, then open the same authorize URL again (or one for another
 4. Grant an ACTIVE `WEB` application to the tenant, with a registered redirect URI.
 5. Open `http://localhost:8000/iam/authorize?client_id=…&redirect_uri=…&response_type=code&scope=openid%20profile&state=s1&nonce=n1&code_challenge=…&code_challenge_method=S256&tenant_hint=<tenant_key>` in a browser.
 
+## Rate limits (Sprint 2 step 7, ADR-040)
+
+Redis counts requests in one-minute windows, per source IP and, where listed, per client. Over the limit the answer is `429` with `Retry-After`: the sign-in error page on browser paths (never a redirect), problem+json `RATE_LIMITED` on the admin API.
+
+| Path | Per IP | Per client |
+|---|---|---|
+| `/iam/authorize`, `/iam/authorize/organization` | `RATE_LIMIT_AUTHORIZE_PER_IP` = 60 | `RATE_LIMIT_AUTHORIZE_PER_CLIENT` = 1200 |
+| `/iam/callback/*` | `RATE_LIMIT_CALLBACK_PER_IP` = 60 | — |
+| `/iam/api/v1/admin/*` | `RATE_LIMIT_ADMIN_PER_IP` = 600 | `RATE_LIMIT_ADMIN_PER_CLIENT` = 3000 (validated token's `client_id`) |
+
+- The source IP honours `X-Forwarded-For` only from `TRUSTED_PROXIES`.
+- Redis keys hold a SHA-256 of the IP or client ID, never the value.
+- If Redis is down, sign-in paths answer `503`, because they need Redis anyway. The admin API keeps working, because every request is still authorized against PostgreSQL. Both cases log an error.
+
 ## Admin API (local)
 
 Admin endpoints live under `/iam/api/v1/admin`. Each one needs a Central IAM access token for the admin audience, MFA-level assurance, and an active platform-admin assignment, which is re-checked against the database on every request (ADR-029). Until the token service exists, use the **local-only dev signer** (ADR-035):

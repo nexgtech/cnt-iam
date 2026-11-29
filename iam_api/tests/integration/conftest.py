@@ -95,6 +95,15 @@ def redis_url() -> Iterator[str]:
         yield f"redis://{host}:{port}/0"
 
 
+RATE_LIMIT_SETTINGS = (
+    "authorize_per_ip",
+    "authorize_per_client",
+    "callback_per_ip",
+    "admin_per_ip",
+    "admin_per_client",
+)
+
+
 def integration_settings(pg: PgInfo, redis_url: str, **overrides: Any) -> Settings:
     values: dict[str, Any] = {
         "postgres_host": pg.host,
@@ -105,6 +114,9 @@ def integration_settings(pg: PgInfo, redis_url: str, **overrides: Any) -> Settin
         "db_pool_min_size": 1,
         "db_pool_max_size": 1,  # forces connection reuse, so leaks would show up
         "db_connect_timeout_seconds": 5.0,
+        # Tests share one Redis and one client address: lift the limits (ADR-040);
+        # test_rate_limit.py sets its own.
+        **{f"rate_limit_{name}": 1_000_000 for name in RATE_LIMIT_SETTINGS},
     }
     values.update(overrides)
     return make_settings(**values)
