@@ -11,7 +11,7 @@
 | Product | Central Enterprise Identity and Access Management (Central IAM) |
 | Initial identity provider | Microsoft Entra ID |
 | Deployment model | Self-hosted Kubernetes |
-| Preferred stack | Python 3.12, FastAPI, PostgreSQL 15, Redis, Vault/KMS/HSM |
+| Preferred stack | Python 3.12, FastAPI, PostgreSQL 15, Redis, Azure Key Vault (HSM) on AKS (ADR-039) |
 | Supersedes | BRD v1.0 (`README.md` / `README(1).md`) |
 
 ------------------------------------------------------------------------
@@ -1622,7 +1622,7 @@ and error-budget policy.
 
 | Decision | Resolution |
 |---|---|
-| Entra tenant onboarding | Default: one platform multi-tenant Entra app, consented per customer directory, tenant-specific authority, certificate credential (ADR-018). Alternative per tenant: the customer's own app registration with a client secret held in Vault, whose expiry and health Central IAM monitors (ADR-036) |
+| Entra tenant onboarding | Default: one platform multi-tenant Entra app, consented per customer directory, tenant-specific authority, certificate credential (ADR-018). Alternative per tenant: the customer's own app registration with a client secret held in Azure Key Vault, whose expiry and health Central IAM monitors (ADR-036, ADR-039) |
 | Guest users | Supported only where tenant policy `allow_guest_users=true`; default off (ADR-019) |
 | JIT principal creation | Off by default; `JIT_APP_ROLE` mode gated by Entra app-role assignment (ADR-020) |
 | Membership assignment | `PREPROVISIONED` by Entra `oid` (default) or `JIT_APP_ROLE`; optional per-application assignment (ADR-020, ADR-030) |
@@ -1630,8 +1630,8 @@ and error-budget policy.
 | MFA assurance | Conditional Access authentication context (`acrs`) mapped per tenant; `UNKNOWN` never satisfies MFA (ADR-022; verification gate before Sprint 2 exit) |
 | Access-token lifetime | 5 minutes default, 15 minutes platform maximum (ADR-024) |
 | Session lifetime | SSO idle 2 h / absolute 12 h default; platform maximum 8 h / 24 h (ADR-024) |
-| Signing algorithm | RS256, RSA 3072, Vault transit, 90-day rotation (ADR-024) |
-| Key custody | HashiCorp Vault (transit) for token signing, the Entra certificate credential and HMAC keys (ADR-011, ADR-024) |
+| Signing algorithm | RS256, RSA 3072, Azure Key Vault HSM key, 90-day rotation (ADR-024, ADR-039) |
+| Key custody | Azure Key Vault (Premium, HSM-backed; AKS Workload Identity) for token signing, the Entra certificate credential, HMAC keys and customer client secrets (ADR-011, ADR-024, ADR-039) |
 
 ### 21.2 Still requiring business or operational approval
 

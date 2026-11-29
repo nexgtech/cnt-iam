@@ -18,7 +18,8 @@ Settings are environment variables; see `app/core/config.py`.
 - API docs are served only when `ENVIRONMENT=local` and `ENABLE_API_DOCS=true`.
 - Outside `local`, `TRUSTED_PROXIES` (ingress IPs/CIDRs whose `X-Forwarded-*` headers are trusted, never `*`) and `ADMIN_CLIENT_IDS` (the admin console's client IDs) are also required.
 - `MAX_REQUEST_BODY_BYTES` defaults to 1 MiB; larger requests get `413`.
-- `CLIENT_SECRET_HMAC_KEYS` (optional, from Vault): HMAC keys for client-secret digests. See *Applications and client credentials*.
+- `CLIENT_SECRET_HMAC_KEYS` (optional, from Azure Key Vault): HMAC keys for client-secret digests. See *Applications and client credentials*.
+- `KEY_VAULT_NAMES` (optional): comma-separated Azure Key Vault names that `akv:`/`akv-key:` references may use (ADR-039). Key Vault credentials are never configured: on AKS the Azure SDK uses Workload Identity; locally, `az login` against a dev Key Vault. `KEY_VAULT_DNS_SUFFIX` defaults to `vault.azure.net`.
 - Invalid configuration fails startup with field names and reasons only. Values such as passwords are never printed.
 
 ## Layout
@@ -77,9 +78,9 @@ iam_api/scripts/bootstrap.sh \
 
 Where to find the IDs: Entra admin center → **Overview** gives the directory (tenant) ID; **Users** → *you* gives your **Object ID**.
 
-## Customer-owned Entra apps and client secrets (ADR-036)
+## Customer-owned Entra apps and client secrets (ADR-036, ADR-039)
 
-When a client provides its own Entra app registration (client ID + client secret), configure the tenant's identity provider as a customer app. Central IAM stores **only a Vault reference**, never the secret:
+When a client provides its own Entra app registration (client ID + client secret), configure the tenant's identity provider as a customer app. Central IAM stores **only an Azure Key Vault reference**, never the secret:
 
 ```json
 POST /iam/api/v1/admin/tenants/{tenant_id}/identity-providers
@@ -89,25 +90,26 @@ POST /iam/api/v1/admin/tenants/{tenant_id}/identity-providers
   "app_ownership": "CUSTOMER_APP",
   "entra_client_id": "<client's application (client) ID>",
   "client_auth_method": "CLIENT_SECRET",
-  "client_secret_reference": "vault:kv/central-iam/tenants/acme/entra"
+  "client_secret_reference": "akv:kv-ciam-prod/tenant-acme-entra"
 }
 ```
 
-**The Vault secret at that path has two fields, always updated together:**
-
-```json
-{ "client_secret": "<value from Entra>", "expires_at": "2027-03-01T00:00:00Z" }
-```
+The reference is `akv:<vault-name>/<secret-name>` (lowercase), and the vault must be listed in `KEY_VAULT_NAMES`. **The Key Vault secret's value is the client secret, and its expiry date is the secret's expiry**; there are no extra fields.
 
 **Rotation runbook (administrator):**
 1. In the client's Entra app registration, create a **new** secret. Keep the old one for now.
-2. In Vault, overwrite `client_secret` and `expires_at` at the same path.
-3. Wait at least 10 minutes, so Central IAM's cache refreshes.
+2. Add it to Key Vault as a new version of the same secret, with its expiry date (the value is read from your shell, never typed on the command line):
+   ```sh
+   read -rs NEW_SECRET
+   az keyvault secret set --vault-name kv-ciam-prod --name tenant-acme-entra \
+     --value "$NEW_SECRET" --expires 2027-03-01T00:00:00Z --output none; unset NEW_SECRET
+   ```
+3. Wait at least 10 minutes, so Central IAM's 5-minute cache refreshes.
 4. Delete the **old** secret in Entra.
 
-No change in Central IAM is needed and there is no downtime. From Sprint 2, Central IAM reads the expiry from Vault, health-checks the credential daily against Entra and alerts before it expires. `GET /iam/api/v1/admin/identity-provider-credentials/attention` lists every tenant whose credential needs action.
+No change in Central IAM is needed and there is no downtime. Central IAM reads the expiry from Key Vault, health-checks the credential daily against Entra and alerts before it expires (Sprint 2). `GET /iam/api/v1/admin/identity-provider-credentials/attention` lists every tenant whose credential needs action.
 
-Locally (no Vault yet), `client_secret_reference` may be `env:SOME_VARIABLE`, with the value in your `.env`. That form is refused outside local.
+Locally, `client_secret_reference` may be `env:SOME_VARIABLE`, with the value in your `.env`. That form is refused outside local.
 
 ## Admin API (local)
 
@@ -148,7 +150,7 @@ Credentials, at most **two active** per application, so they can be rotated:
 - `MTLS_CERT_THUMBPRINT` for `tls_client_auth`: the certificate's `x5t#S256`, unique across applications.
 - Rotation: add the new credential, update the client, then revoke the old one. Revoking the last usable credential of an `ACTIVE` app is refused.
 
-**Client-secret HMAC key.** `CLIENT_SECRET_HMAC_KEYS="<version>:<base64url key>[,...]"`, each key at least 32 bytes, injected from Vault. The highest version signs new secrets, and older versions still verify. Without it, issuing a client secret returns `503 CLIENT_SECRET_KEY_NOT_CONFIGURED`; `private_key_jwt` is unaffected. Locally, see `.env.example`.
+**Client-secret HMAC key.** `CLIENT_SECRET_HMAC_KEYS="<version>:<base64url key>[,...]"`, each key at least 32 bytes, injected from Azure Key Vault (for example through the AKS Secrets Store CSI driver). The highest version signs new secrets, and older versions still verify. Without it, issuing a client secret returns `503 CLIENT_SECRET_KEY_NOT_CONFIGURED`; `private_key_jwt` is unaffected. Locally, see `.env.example`.
 
 Example: register the Platform Insights UI (`example/ui`) as a `WEB` client and give it a public key.
 
@@ -305,11 +307,11 @@ curl -s -X POST "http://localhost:8000/iam/api/v1/admin/platform-admins/$ASSIGNM
 
 ## Signing keys (Sprint 1 step 10)
 
-Central IAM signs tokens with RS256 keys whose **private half stays in Vault transit**. PostgreSQL holds only the Vault reference and the public JWK (ADR-024). `/iam/api/v1/admin/signing-keys` manages the lifecycle: `SECURITY_ADMIN` writes (high-impact), `SECURITY_ADMIN` and `AUDITOR` read. Every transition is audited and recorded in the append-only `key_rotation_events`.
+Central IAM signs tokens with RS256 keys whose **private half stays in Azure Key Vault** as a non-exportable HSM key. PostgreSQL holds only the versioned key reference and the public JWK (ADR-024, ADR-039). `/iam/api/v1/admin/signing-keys` manages the lifecycle: `SECURITY_ADMIN` writes (high-impact), `SECURITY_ADMIN` and `AUDITOR` read. Every transition is audited and recorded in the append-only `key_rotation_events`.
 
 | Method and path | Effect |
 |---|---|
-| `POST /signing-keys` | Register a key created in Vault: `key_reference` (`vault:…`) + **public** JWK (RSA ≥ 3072, RS256, with `kid`). `GENERATED`, not trusted yet |
+| `POST /signing-keys` | Register a Key Vault key version: `key_reference` `akv-key:<vault>/<key>/<version>` + **public** JWK (RSA ≥ 3072, RS256, with `kid`). `GENERATED`, not trusted yet |
 | `POST /signing-keys/{id}/publish` | `PUBLISHED`: in `/iam/jwks`, trusted for verification |
 | `POST /signing-keys/{id}/activate` | `ACTIVE`: the signing key, **at least 24 h after publishing**. The previous active key becomes `RETIRING` in the same transaction |
 | `POST /signing-keys/{id}/retire` | Abandon an unused key, or retire a `RETIRING` key **after 24 h of overlap**. The active key can't be retired |
@@ -317,13 +319,13 @@ Central IAM signs tokens with RS256 keys whose **private half stays in Vault tra
 | `GET /iam/jwks` (public) | Published, active and retiring keys; `Cache-Control: public, max-age=300` |
 
 Planned rotation (every 90 days):
-1. Create the new key in Vault transit; register its public JWK; **publish** it.
+1. Create a new key version in Key Vault (`az keyvault key rotate`, or `create --kty RSA-HSM --size 3072`); register its `akv-key:` reference and public JWK; **publish** it.
 2. After at least 24 hours, **activate** it. The old key moves to `RETIRING` and still verifies the tokens it signed.
 3. After at least 24 more hours, **retire** the old key.
 
 Keep a **published standby key** at all times: if the active key is compromised, signing stops immediately, and only a key published 24 hours earlier can take over without waiting. After a compromise, other API processes stop trusting the key within their 5-minute cache; the residual exposure is that cache age plus the access-token lifetime (ADR-024).
 
-Creating keys inside Vault from the API arrives with the Vault client (Sprint 2). The local dev signer (`dev-local:` keys, ADR-035) is unchanged; such keys appear in JWKS only when `ENVIRONMENT=local` and can't be registered through this API.
+Creating key versions in Key Vault from the API arrives with the Key Vault client (Sprint 2). The local dev signer (`dev-local:` keys, ADR-035) is unchanged; such keys appear in JWKS only when `ENVIRONMENT=local` and can't be registered through this API.
 
 ## Sessions (Sprint 1 step 11)
 
@@ -373,6 +375,7 @@ The DDL lives in `migrations/` as an ordered fresh-install baseline:
 | `011_idp_client_credentials.sql` | Customer-owned Entra apps (ADR-036). First forward script |
 | `012_credential_limit_lock.sql` | Credential trigger locks the application exclusively, so the two-active limit holds under concurrency |
 | `013_audit_search.sql` | `search_audit_events()`: the admin API's only read path to audit events (ADR-037). **Needs a DBA-level connection** (it grants role membership); `apply_ddl.sh` already uses one |
+| `014_key_vault_references.sql` | Azure Key Vault reference formats (ADR-039): `akv:` for IdP secrets, `akv-key:` (or `dev-local:`) for signing keys. Refuses to run while any `vault:` reference remains |
 
 The API connects as `central_iam_runtime`: no owner, superuser or
 `BYPASSRLS` rights, and no direct access to audit tables. Never point the API

@@ -1,6 +1,6 @@
 # Central IAM — project rules
 
-Multi-tenant OAuth 2.0 / OIDC authorization server (Python 3.12, FastAPI, PostgreSQL 15, Redis, Vault), federating to Microsoft Entra ID.
+Multi-tenant OAuth 2.0 / OIDC authorization server (Python 3.12, FastAPI, PostgreSQL 15, Redis, Azure Key Vault), federating to Microsoft Entra ID, deployed on AKS.
 
 ## Layout
 - `docs/`: canonical design. Authority order: BRD (scope) → SDD (behaviour/security) → DDD (database) → Blueprint (engineering, **only roadmap**) → ADR register `docs/05-…` (**only decision register**).
@@ -30,11 +30,11 @@ If code and docs disagree, stop and raise it. Fix both in the same change; never
 ## Security rules (see ADR-016…034)
 - External identity = tenant-specific Entra issuer + `oid`. Never look users up by `sub`, email or UPN.
 - PKCE `S256` for every authorization-code client; exact redirect-URI match; `state` and `nonce` required.
-- Access tokens: RS256, header `typ: at+jwt`, single string `aud`, signed only at `/iam/token` via Vault. Never accept an ID token as an access token.
+- Access tokens: RS256, header `typ: at+jwt`, single string `aud`, signed only at `/iam/token` via Azure Key Vault (ADR-039). Never accept an ID token as an access token.
 - Refresh tokens and codes: store only digests; rotate on use; one active refresh token per family.
 - Never log or persist raw tokens, codes, cookies, client secrets, assertions, PKCE verifiers or private keys.
 - Browser-supplied tenant IDs are routing hints only, never authority.
-- Secrets come from configuration/Vault, never from source code.
+- Secrets come from configuration/Azure Key Vault, never from source code. Key Vault access uses Workload Identity outside local; never a stored credential.
 
 ## Review
 Use the `iam-review` skill for any change to auth, tokens, sessions, tenant context, admin APIs or DDL.

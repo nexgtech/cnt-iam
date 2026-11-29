@@ -32,6 +32,8 @@
 
 ---
 
+> **Key custody (ADR-039, 29 November 2026):** secrets, signing keys and certificates are held in **Azure Key Vault** (Premium, HSM-backed) with AKS Workload Identity. Where this document says "Vault" or "Vault transit", read Azure Key Vault and its key **sign** operation.
+
 ## 1. Executive summary
 
 Central IAM is a multi-tenant identity federation and authorization service. It sits between enterprise applications and external identity providers, initially Microsoft Entra ID.

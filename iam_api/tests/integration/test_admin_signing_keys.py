@@ -42,7 +42,7 @@ def sa(platform: Platform, make_admin: AdminFactory) -> dict[str, str]:
 
 def body(key: SigningKey, **extra: Any) -> dict[str, Any]:
     return {
-        "key_reference": f"vault:transit/keys/central-iam/{key.kid}",
+        "key_reference": f"akv-key:kv-ciam-test/{key.kid}/{uuid4().hex}",
         "public_jwk": key.public_jwk(),
         "reason": "planned rotation",
         **extra,

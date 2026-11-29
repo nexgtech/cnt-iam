@@ -81,7 +81,7 @@ class CredentialStatus(StrEnum):
     EXPIRING = "EXPIRING"  # valid, but expires within 30 days
     EXPIRED = "EXPIRED"
     INVALID = "INVALID"  # Entra rejected it (wrong, deleted or revoked secret)
-    ERROR = "ERROR"  # the check itself failed (Vault or Entra unreachable)
+    ERROR = "ERROR"  # the check itself failed (Key Vault or Entra unreachable)
 
 
 Thumbprint = Annotated[str, StringConstraints(to_upper=True, pattern=r"^[A-Fa-f0-9]{40}$")]
@@ -91,9 +91,10 @@ SecretRef = Annotated[str, StringConstraints(min_length=6, max_length=300)]
 class IdentityProviderCreate(BaseModel):
     """Configure an Entra ID directory for a tenant. It starts in ``PENDING``.
 
-    For ``CUSTOMER_APP`` supply the customer's app (client) ID and a Vault
-    reference to the secret, ``vault:<path>``, whose fields are ``client_secret``
-    and ``expires_at``. Never the secret itself.
+    For ``CUSTOMER_APP`` supply the customer's app (client) ID and an Azure Key
+    Vault reference to the secret, ``akv:<vault>/<secret>``: the secret's value is
+    the client secret and its expiry date is the expiry (ADR-039). Never the
+    secret itself.
     """
 
     model_config = _STRICT
@@ -141,7 +142,7 @@ class IdentityProviderUpdate(BaseModel):
     model_config = _STRICT
     provider_name: Annotated[str, StringConstraints(min_length=1, max_length=255)] | None = None
     entra_tenant_id: UUID | None = None
-    # CUSTOMER_APP only: e.g. after the client re-registers or moves the Vault path.
+    # CUSTOMER_APP only: e.g. after the client re-registers or moves the Key Vault secret.
     entra_client_id: UUID | None = None
     client_secret_reference: SecretRef | None = None
     certificate_thumbprint: Thumbprint | None = None

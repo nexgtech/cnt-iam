@@ -268,7 +268,7 @@ async def change_idp_status(
             409,
             "IDENTITY_PROVIDER_CREDENTIAL_UNUSABLE",
             f"The customer app's credential was last observed as {before['credential_status']}. "
-            "Update the secret in Vault (or the reference) before activating.",
+            "Update the secret in Azure Key Vault (or the reference) before activating.",
         )
     leaving_active = current is IdpStatus.ACTIVE
     if leaving_active and tenant["is_platform_tenant"]:

@@ -66,10 +66,10 @@ async def get_signing_key(request: Request, key_id: UUID, admin: Reader) -> Sign
 async def register_signing_key(
     request: Request, body: KeyRegistration, admin: Writer
 ) -> SigningKey:
-    """Register a key created in Vault transit (``GENERATED``, not yet trusted).
+    """Register an Azure Key Vault key version (``GENERATED``, not yet trusted).
 
-    Send only its Vault reference and **public** JWK: RSA of at least 3072 bits,
-    RS256, with a ``kid``.
+    Send ``akv-key:<vault>/<key>/<version>`` and its **public** JWK: RSA of at
+    least 3072 bits, RS256, with a ``kid`` (ADR-039).
     """
     meta = AuditMeta.from_request(request)
     async with admin_db(request).platform_transaction(admin.principal_id) as conn:

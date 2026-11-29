@@ -5,10 +5,13 @@ import pytest
 from app.core.secrets import SecretReference, SecretReferenceError
 
 
-def test_vault_reference() -> None:
-    ref = SecretReference.parse("vault:kv/central-iam/tenants/acme/entra", allow_env=False)
-    assert (ref.scheme, ref.location) == ("vault", "kv/central-iam/tenants/acme/entra")
-    assert str(ref) == "vault:kv/central-iam/tenants/acme/entra"
+def test_key_vault_reference() -> None:
+    ref = SecretReference.parse("akv:kv-ciam-dev/tenant-acme-entra", allow_env=False)
+    assert (ref.scheme, ref.location) == ("akv", "kv-ciam-dev/tenant-acme-entra")
+    assert (ref.vault_name, ref.secret_name) == ("kv-ciam-dev", "tenant-acme-entra")
+    assert str(ref) == "akv:kv-ciam-dev/tenant-acme-entra"
+    env = SecretReference.parse("env:ACME_SECRET", allow_env=True)
+    assert env.vault_name is None and env.secret_name is None
 
 
 def test_env_reference_only_when_allowed() -> None:
@@ -21,11 +24,15 @@ def test_env_reference_only_when_allowed() -> None:
     "value",
     [
         "Xq8Q~abcDEF.ghiJKL-mno_pqrSTUvwx12345",
-        "vault: kv/with-space",
-        "vault:KV/Upper",
-        "vault:kv/x#field",
+        "vault:kv/central-iam/tenants/acme/entra",  # HashiCorp Vault form, replaced (ADR-039)
+        "akv: kv-ciam-dev/with-space",
+        "akv:KV-Upper/secret",
+        "akv:kv-ciam-dev/x#field",
+        "akv:kv/too-short-vault",
+        "akv:kv-ciam-dev/a/b",
+        "akv:kv-ciam-dev/-leading-dash",
         "env:lower",
-        "https://vault.example.com/v1/kv/x",
+        "https://kv-ciam-dev.vault.azure.net/secrets/x",
         "kv/central-iam/x",
     ],
 )

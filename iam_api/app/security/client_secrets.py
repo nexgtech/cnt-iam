@@ -5,7 +5,7 @@
   HMAC key can be rotated: the newest key signs, older keys still verify.
 * Compared in constant time.
 
-The keys come from ``CLIENT_SECRET_HMAC_KEYS`` (injected from Vault); they are
+The keys come from ``CLIENT_SECRET_HMAC_KEYS`` (injected from Azure Key Vault); they are
 never logged and never leave process memory.
 """
 
@@ -49,7 +49,7 @@ class ClientSecretKeyring:
                 503,
                 "CLIENT_SECRET_KEY_NOT_CONFIGURED",
                 "Client secrets cannot be issued: no CLIENT_SECRET_HMAC_KEYS are configured. "
-                "Use private_key_jwt, or configure the key from Vault.",
+                "Use private_key_jwt, or configure the key from Azure Key Vault.",
             )
         return cls(parse_hmac_keyring(settings.client_secret_hmac_keys.get_secret_value()))
 

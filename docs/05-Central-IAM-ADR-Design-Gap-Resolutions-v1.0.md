@@ -32,7 +32,7 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 | ADR-008 | MVP authorization uses tenant membership and OAuth scopes; tenant RBAC deferred | Accepted |
 | ADR-009 | PostgreSQL is durable source of truth; Redis is cache/ephemeral | Accepted |
 | ADR-010 | Refresh tokens are opaque, digested, rotated and replay-protected | Accepted |
-| ADR-011 | Private signing keys remain in Vault/KMS/HSM | Accepted |
+| ADR-011 | Private signing keys remain in Vault/KMS/HSM (Azure Key Vault HSM keys, ADR-039) | Accepted |
 | ADR-012 | Entra Conditional Access performs MFA; Central IAM evaluates assurance | Accepted (refined by ADR-022) |
 | ADR-013 | CRUD actor metadata plus append-only audit and durable export outbox | Accepted (refined by ADR-027) |
 | ADR-014 | PostgreSQL RLS is defense in depth, not the only tenant boundary | Accepted |
@@ -59,7 +59,8 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 | ADR-035 | Local-only development signer for admin tokens until the token service exists (Sprint 1–2) | Accepted |
 | ADR-036 | Customer-owned Entra app registrations with a client secret held in Vault; Central IAM observes expiry and health | Accepted |
 | ADR-037 | Admin audit search through a `SECURITY DEFINER` function owned by the audit-reader role | Accepted |
-| ADR-038 | JWT/JOSE library: PyJWT for all parsing and verification; Vault-signed compact JWS; client-assertion profile | Accepted |
+| ADR-038 | JWT/JOSE library: PyJWT for all parsing and verification; Key Vault–signed compact JWS (ADR-039); client-assertion profile | Accepted |
+| ADR-039 | Azure Key Vault (with AKS Workload Identity) replaces HashiCorp Vault for secrets, signing keys and certificates | Accepted |
 
 ---
 
@@ -93,6 +94,8 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 **Standards basis.** OpenID Connect RP-Initiated Logout 1.0; OpenID Connect Back-Channel Logout 1.0.
 
 ### ADR-018 — Entra integration model
+
+> **Amended by ADR-039:** custody is **Azure Key Vault** (with AKS Workload Identity), not HashiCorp Vault. Read "Vault" below as Azure Key Vault; see ADR-039 for reference formats and details.
 
 **Decision.**
 - The platform owns **one multi-tenant Entra application registration**. Each customer's Entra administrator grants admin consent, creating an enterprise application (service principal) in the customer directory. The customer keeps control of Conditional Access, user assignment and app-role assignment in their own directory.
@@ -172,6 +175,8 @@ The resolved tenant is stored in the server-side authorization transaction. Afte
 - A tenant-specific API deployment is simply a separately registered resource with its own audience.
 
 ### ADR-024 — Token profiles and lifetimes
+
+> **Amended by ADR-039:** custody is **Azure Key Vault** (with AKS Workload Identity), not HashiCorp Vault. Read "Vault" below as Azure Key Vault; see ADR-039 for reference formats and details.
 
 **Decision.**
 - **Signing.** RS256 with 3072-bit RSA keys held in Vault (transit). RS256 is mandatory for OIDC interoperability. The algorithm allowlist is exactly `RS256`; additional algorithms (for example ES256) need an ADR.
@@ -323,6 +328,8 @@ The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's deliv
 
 ### ADR-036 — Customer-owned Entra app registrations and client secrets
 
+> **Amended by ADR-039:** custody is **Azure Key Vault** (with AKS Workload Identity), not HashiCorp Vault. Read "Vault" below as Azure Key Vault; see ADR-039 for reference formats and details.
+
 **Context.** A client team provided its own Entra app registration (client ID and client secret) instead of consenting to the platform's multi-tenant app (ADR-018), and certificate authentication is not available to them. The client rotates the secret on its own schedule (for example every 30 days, but it varies per client), and an administrator writes the new value into Vault. Central IAM is not told when that happens. An expired or wrong secret would stop every user of that tenant from signing in.
 
 **Decision.**
@@ -367,6 +374,8 @@ The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's deliv
 
 ### ADR-038 — JWT/JOSE library and token profiles (Sprint 1 library review)
 
+> **Amended by ADR-039:** custody is **Azure Key Vault** (with AKS Workload Identity), not HashiCorp Vault. Read "Vault" below as Azure Key Vault; see ADR-039 for reference formats and details.
+
 **Context.** The Sprint 1 exit gate requires the OAuth/OIDC library choice to be reviewed against ADR-024, ADR-025 and ADR-032. The service already uses PyJWT for access-token validation. Private signing keys live in Vault transit (ADR-024), which no JWT library can sign with directly.
 
 **Review (PyJWT 2.15.1 with `cryptography` 50.0.2, 29 November 2026).** Hostile tokens were built with the raw JWS API, as an attacker would build them, and decoded with the service's settings:
@@ -396,6 +405,26 @@ These are pinned as library-contract tests (`tests/unit/test_jwt_library_contrac
   - duplicate JSON members are rejected, as for access tokens.
 
 **Consequences.** One library, with a tested contract, for everything that parses tokens. Signing stays inside Vault, with every token self-checked before release. The client-assertion rules above are binding for the Sprint 2 token endpoint.
+
+### ADR-039 — Azure Key Vault replaces HashiCorp Vault
+
+**Context.** ADR-011, ADR-018, ADR-024, ADR-036 and ADR-038 placed secrets, the token-signing key, the HMAC keys and the platform Entra certificate in HashiCorp Vault. Central IAM will run on **Azure Kubernetes Service (AKS)** and already depends on Microsoft Entra ID. Azure Key Vault provides the same custody with a platform-native identity (no credential to store), HSM-backed non-exportable keys, native secret expiry and certificate auto-renewal. Decided 29 November 2026, before any Vault client code was written.
+
+**Decision.**
+- **Azure Key Vault (Premium, HSM-backed keys)** holds every secret, key and certificate that ADR-011/018/024/036/038 assigned to HashiCorp Vault. Wherever earlier documents say "Vault", read **Azure Key Vault**; this ADR wins where they differ.
+- **Authentication.** On AKS, **Workload Identity** (a federated managed identity per service). No client secrets, certificates or tokens for Key Vault are stored anywhere. Outside `local`, only workload or managed identity is accepted. Locally, a developer's `az login` (or a local-only service principal) reaches a **dev Key Vault** in a development subscription; `env:` references and the dev signer (ADR-035) keep working without Azure.
+- **Access model.** Azure RBAC on each vault, least privilege per workload: the API reads secrets and **signs** with keys (it cannot export keys or read other secrets' metadata beyond what it is granted); administrators write secrets and rotate keys. Vault firewall plus private endpoint in shared environments.
+- **Reference formats** (stored in PostgreSQL; never the values):
+  - secret: `akv:<vault-name>/<secret-name>`, for example `akv:kv-ciam-dev/tenant-acme-entra`;
+  - signing key: `akv-key:<vault-name>/<key-name>/<version>`, pinning the exact key version a `signing_keys` row represents;
+  - vault names must be in the configured allowlist (`KEY_VAULT_NAMES`); others are refused.
+- **Customer-app client secrets (amends ADR-036).** One Key Vault secret per customer app: the **value is the client secret** and the secret's **native expiry date (`exp`) is the expiry**, so there is no separate `expires_at` field. Rotation adds a new version under the same name, with its expiry; Central IAM reads the latest enabled version. The 5-minute cache, the single re-read on Entra `invalid_client`, the daily health check and the 30/14/7/1-day alerts are unchanged. Key Vault "near expiry" events (Event Grid) may additionally page the operations team.
+- **Token signing (amends ADR-024, ADR-038).** RSA-HSM 3072-bit keys, non-exportable. A rotation creates a new key version; its public JWK is registered in `signing_keys` with an `akv-key:` reference. Signing calls the Key Vault **sign** operation with algorithm RS256 over the SHA-256 digest of the JWS signing input; the service then verifies each token with PyJWT before returning it (fail closed), as ADR-038 requires.
+- **Throughput check (before Sprint 3 exit).** Key Vault limits sign operations per vault, lower for 3072-bit HSM keys. Before Sprint 3 exit, compare the documented limits with the expected peak token rate (issues + refreshes). If too low: Azure Managed HSM, or one signing vault per region with the same key material policy. Record the result here.
+- **HMAC keys and the platform Entra certificate.** HMAC keys are Key Vault secrets loaded into memory at start-up (and on rotation), for example through the AKS Secrets Store CSI driver into `CLIENT_SECRET_HMAC_KEYS`. The platform Entra app credential is a Key Vault **certificate** with automatic renewal.
+- **Libraries.** Microsoft's official `azure-identity`, `azure-keyvault-secrets` and `azure-keyvault-keys` (async clients); no hand-written Key Vault REST calls.
+
+**Consequences.** No secret-store credential to protect; HSM custody for signing keys; native expiry for customer secrets. Central IAM becomes Azure-specific for key custody: the secret store and signer stay behind two small interfaces so this could change again. Local development needs either no Azure at all (`env:` and the dev signer) or a dev Key Vault. Migration `014` replaces `vault:` with `akv:` in the identity-provider secret-reference check.
 
 ---
 

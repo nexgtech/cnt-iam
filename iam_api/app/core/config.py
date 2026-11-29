@@ -1,5 +1,6 @@
 """Typed application settings loaded from the environment."""
 
+import re
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Literal, Self
@@ -109,9 +110,37 @@ class Settings(BaseSettings):
     # HMAC keys for client-secret digests (ADR-025, DDD §9): "<version>:<base64url key>"
     # pairs, comma-separated, each key >= 32 bytes. The highest version signs new
     # secrets; older versions still verify existing ones during key rotation.
-    # Injected from Vault. Optional: without it, client secrets cannot be issued
+    # Injected from Azure Key Vault (e.g. the AKS Secrets Store CSI driver, ADR-039).
+    # Optional: without it, client secrets cannot be issued
     # (private_key_jwt still works).
     client_secret_hmac_keys: SecretStr | None = None
+
+    # Azure Key Vault (ADR-039). KEY_VAULT_NAMES is the comma-separated allowlist of
+    # vaults that akv:/akv-key: references may name; unset disables Key Vault (env:
+    # references still work locally). Credentials are never configured here: on AKS
+    # the Azure SDK uses Workload Identity; locally, `az login` against a dev vault.
+    key_vault_names: str | None = None
+    key_vault_dns_suffix: str = "vault.azure.net"  # vault.azure.cn, vault.usgovcloudapi.net, ...
+    key_vault_timeout_seconds: Annotated[float, Field(gt=0, le=30)] = 5.0
+    secret_cache_seconds: Annotated[int, Field(ge=0, le=300)] = 300  # ADR-036: at most 5 min
+
+    @field_validator("key_vault_names", mode="before")
+    @classmethod
+    def _vault_names(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        names = [name.strip().lower() for name in str(value).split(",") if name.strip()]
+        for name in names:
+            if not re.fullmatch(r"[a-z][a-z0-9-]{1,22}[a-z0-9]", name):
+                raise ValueError("KEY_VAULT_NAMES must list Azure Key Vault names (3-24 chars)")
+        return ",".join(names) or None
+
+    @field_validator("key_vault_dns_suffix")
+    @classmethod
+    def _dns_suffix(cls, value: str) -> str:
+        if not re.fullmatch(r"vault\.[a-z0-9.-]+", value):
+            raise ValueError("KEY_VAULT_DNS_SUFFIX must look like vault.azure.net")
+        return value
 
     @field_validator("client_secret_hmac_keys", mode="before")
     @classmethod
@@ -188,6 +217,11 @@ class Settings(BaseSettings):
         if self.admin_client_ids is None:
             raise ValueError(f"ADMIN_CLIENT_IDS must be set in {self.environment.value}")
         return self
+
+    @property
+    def key_vault_name_set(self) -> frozenset[str]:
+        """Vaults that references may name (empty: Key Vault disabled)."""
+        return frozenset((self.key_vault_names or "").split(",")) - {""}
 
     @property
     def trusted_proxy_list(self) -> list[str]:

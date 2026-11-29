@@ -162,7 +162,7 @@ def _insert_key(
 
 @pytest.fixture(scope="session")
 def platform(pg: PgInfo) -> Iterator[Platform]:
-    """The platform tenant plus a real ('vault:') ACTIVE key and a dev ('dev-local:') key."""
+    """The platform tenant plus a real ('akv-key:') ACTIVE key and a dev ('dev-local:') key."""
     tenant_id = uuid4()
     key, dev_key = SigningKey.generate("it-vault-key"), SigningKey.generate("it-dev-key")
     with psycopg.connect(pg.superuser_conninfo(), autocommit=True) as conn, conn.transaction():
@@ -171,7 +171,12 @@ def platform(pg: PgInfo) -> Iterator[Platform]:
             "VALUES (%s, 'platform', 'Platform', 'ACTIVE', true)",
             (tenant_id,),
         )
-        _insert_key(conn, key, reference="vault:transit/keys/central-iam", status="ACTIVE")
+        _insert_key(
+            conn,
+            key,
+            reference="akv-key:kv-ciam-test/central-iam-signing/00000000000000000000000000000001",
+            status="ACTIVE",
+        )
         _insert_key(conn, dev_key, reference="dev-local:it", status="PUBLISHED")
     yield Platform(tenant_id=tenant_id, key=key, dev_key=dev_key)
 

@@ -206,8 +206,8 @@ async def change_identity_provider_status(
 
 # ---------------------------------------------------------------- credential health (ADR-036)
 # For CUSTOMER_APP identity providers the client secret and its expiry live in
-# Vault, maintained by an administrator. Central IAM records what it observes
-# (expiry read from Vault, health check against Entra: Sprint 2) and reports
+# Azure Key Vault, maintained by an administrator. Central IAM records what it
+# observes (expiry read from Key Vault, health check against Entra: Sprint 2) and reports
 # anything that could stop users signing in.
 
 credentials_router = APIRouter(

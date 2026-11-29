@@ -196,11 +196,11 @@ SELECT pg_temp.expect_error(
     WHERE id = 'a2000000-0000-0000-0000-0000000000a2'$$,
   'CUSTOMER_APP requires client id, auth method and secret reference');
 SELECT pg_temp.expect_error(
-  $$UPDATE central_iam.identity_providers SET client_secret_reference = 'vault:kv/central-iam/x'
+  $$UPDATE central_iam.identity_providers SET client_secret_reference = 'akv:kv-ciam-test/central-iam-x'
     WHERE id = 'a2000000-0000-0000-0000-0000000000a2'$$,
   'PLATFORM_APP identity providers carry no client credentials');
 UPDATE central_iam.identity_providers SET app_ownership = 'CUSTOMER_APP', entra_client_id = gen_random_uuid(),
-    client_auth_method = 'CLIENT_SECRET', client_secret_reference = 'vault:kv/central-iam/tenants/a/entra', credential_status = 'UNKNOWN'
+    client_auth_method = 'CLIENT_SECRET', client_secret_reference = 'akv:kv-ciam-test/tenant-a-entra', credential_status = 'UNKNOWN'
   WHERE id = 'a2000000-0000-0000-0000-0000000000a2';
 SELECT pg_temp.expect((SELECT credential_status = 'UNKNOWN' FROM central_iam.identity_providers
                         WHERE id = 'a2000000-0000-0000-0000-0000000000a2'),
@@ -369,12 +369,22 @@ SELECT pg_temp.expect_error(
   $$INSERT INTO central_iam.platform_admin_assignments (principal_id, admin_role, granted_by, status) VALUES ('a1000000-0000-0000-0000-0000000000a1', 'AUDITOR', 'ad000000-0000-0000-0000-0000000000ad', 'ACTIVE')$$,
   'ACTIVE admin assignment without a separate approver is rejected');
 SELECT pg_temp.expect_error(
-  $$INSERT INTO central_iam.signing_keys (kid, algorithm, key_type, key_reference, public_jwk) VALUES ('k-es', 'ES256', 'EC', 'vault:x', '{}')$$,
+  $$INSERT INTO central_iam.signing_keys (kid, algorithm, key_type, key_reference, public_jwk) VALUES ('k-es', 'ES256', 'EC', 'akv-key:kv-ciam-test/central-iam-signing/00000000000000000000000000000001', '{}')$$,
   'only RS256 signing keys are allowed');
 SELECT pg_temp.expect_error(
   $$INSERT INTO central_iam.signing_keys (kid, key_reference, public_jwk, status, published_at, activated_at)
-    VALUES ('k-early', 'vault:x', '{"kty":"RSA"}', 'ACTIVE', now(), now() + interval '1 hour')$$,
+    VALUES ('k-early', 'akv-key:kv-ciam-test/central-iam-signing/00000000000000000000000000000001', '{"kty":"RSA"}', 'ACTIVE', now(), now() + interval '1 hour')$$,
   'a key cannot sign within 24 h of publication');
+SELECT pg_temp.expect_error(
+  $$INSERT INTO central_iam.signing_keys (kid, key_reference, public_jwk) VALUES ('k-hcv', 'vault:transit/keys/x', '{"kty":"RSA"}')$$,
+  'signing keys reference Azure Key Vault versions or the local dev signer only (014, ADR-039)');
+-- RLS: in tenant A's context, so the UPDATE targets the row (zero rows would 'pass' falsely).
+SELECT pg_temp.ctx('a0000000-0000-0000-0000-00000000000a', 'ad000000-0000-0000-0000-0000000000ad');
+SELECT pg_temp.expect((SELECT count(*) = 1 FROM central_iam.identity_providers WHERE id = 'a2000000-0000-0000-0000-0000000000a2'),
+  'the CUSTOMER_APP identity provider is visible in tenant A context');
+SELECT pg_temp.expect_error(
+  $$UPDATE central_iam.identity_providers SET client_secret_reference = 'vault:kv/central-iam/x' WHERE id = 'a2000000-0000-0000-0000-0000000000a2'$$,
+  'identity-provider secrets reference Azure Key Vault (akv:) or env: only (014, ADR-039)');
 
 -- ---------------------------------------------------------------- audit search (013, ADR-037)
 RESET ROLE;

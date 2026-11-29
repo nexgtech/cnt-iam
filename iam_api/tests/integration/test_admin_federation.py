@@ -587,7 +587,7 @@ async def test_memberships_need_platform_admin_to_write(
 
 # --- Customer-owned Entra apps (ADR-036)
 
-VAULT_REF = "vault:kv/central-iam/tenants/acme/entra"
+VAULT_REF = "akv:kv-ciam-test/tenant-acme-entra"
 RAW_SECRET = "Xq8Q~abcDEF.ghiJKL-mno_pqrSTUvwx12345"  # what an Entra secret looks like
 
 
@@ -633,7 +633,7 @@ async def test_create_customer_app_idp(
         ({"client_auth_method": "CERTIFICATE"}, None),  # certificate needs a thumbprint
         ({"app_ownership": "PLATFORM_APP"}, None),  # platform app takes no credentials
         ({"client_secret_reference": RAW_SECRET}, "INVALID_SECRET_REFERENCE"),
-        ({"client_secret_reference": "vault:KV/Upper"}, "INVALID_SECRET_REFERENCE"),
+        ({"client_secret_reference": "vault:kv/central-iam/x"}, "INVALID_SECRET_REFERENCE"),
         ({"client_secret_reference": "https://vault.example.com/x"}, "INVALID_SECRET_REFERENCE"),
     ],
 )
@@ -679,12 +679,12 @@ async def test_changing_the_reference_resets_observed_status(
     etag = (await admin_api.client.get(url, headers=admin)).headers["etag"]
     moved = await admin_api.client.patch(
         url,
-        json={"client_secret_reference": "vault:kv/central-iam/tenants/acme/entra-v2"},
+        json={"client_secret_reference": "akv:kv-ciam-test/tenant-acme-entra-v2"},
         headers={**admin, "If-Match": etag},
     )
     assert moved.status_code == 200, moved.text
     body = moved.json()
-    assert body["client_secret_reference"] == "vault:kv/central-iam/tenants/acme/entra-v2"
+    assert body["client_secret_reference"] == "akv:kv-ciam-test/tenant-acme-entra-v2"
     assert body["credential_status"] == "UNKNOWN"
     assert body["credential_expires_at"] is None
 

@@ -109,7 +109,7 @@ async def _event(
 
 
 async def register(conn: Connection, data: KeyRegistration, actor: UUID) -> Row:
-    """Record a key created in Vault: GENERATED (not yet trusted).
+    """Record a Key Vault key version: GENERATED (not yet trusted).
 
     Raises:
         ApiError: 422 for a private, weak or malformed JWK; 409 for a duplicate kid.

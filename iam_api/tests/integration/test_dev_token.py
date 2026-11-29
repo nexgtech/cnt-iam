@@ -32,7 +32,7 @@ class _OneKey:
 def test_keygen_refuses_when_a_real_key_is_active(
     superuser: psycopg.Connection[Any], platform: Platform, tmp_path: Path
 ) -> None:
-    # The platform fixture registered a non-dev ('vault:') ACTIVE key.
+    # The platform fixture registered a non-dev ('akv-key:') ACTIVE key.
     with pytest.raises(DevTokenError, match="non-dev signing key"):
         keygen(superuser, tmp_path)
     assert not list(tmp_path.glob("*.pem"))

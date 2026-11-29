@@ -12,6 +12,8 @@
 | DDL directory | `iam_api/migrations/` (baseline `000_roles.sql` to `010_functions_and_grants.sql`, then forward scripts `011_…`) |
 | DDL verification | `iam_api/tests/db/security_checks.sql`, run with `iam_api/scripts/verify_ddl.sh` |
 
+> **Key custody (ADR-039, 29 November 2026):** secrets, signing keys and certificates are held in **Azure Key Vault** (Premium, HSM-backed) with AKS Workload Identity. Where this document says "Vault" or "Vault transit", read Azure Key Vault and its key **sign** operation.
+
 ## Document control
 
 This document is the authoritative database design reference. It describes the intended schema and constraints; it is not a substitute for reviewing and executing the actual migration SQL.

@@ -1,8 +1,9 @@
 """Signing-key lifecycle models (ADR-024, ADR-011).
 
-Private keys live in Vault (transit); Central IAM stores only the reference and
-the public JWK. The lifecycle is GENERATED -> PUBLISHED -> ACTIVE -> RETIRING ->
-RETIRED, with COMPROMISED reachable from any open state.
+Private keys live in Azure Key Vault as non-exportable HSM keys (ADR-039); Central
+IAM stores only the versioned key reference and the public JWK. The lifecycle is
+GENERATED -> PUBLISHED -> ACTIVE -> RETIRING -> RETIRED, with COMPROMISED reachable
+from any open state.
 """
 
 from datetime import datetime, timedelta
@@ -11,9 +12,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
+from app.core.secrets import KEY_REFERENCE
+
 _STRICT = ConfigDict(extra="forbid", str_strip_whitespace=True)
 Reason = Annotated[str, StringConstraints(min_length=3, max_length=255)]
-VaultReference = Annotated[str, StringConstraints(pattern=r"^vault:[a-z0-9][a-z0-9/_.-]{0,250}$")]
+KeyReference = Annotated[str, StringConstraints(pattern=KEY_REFERENCE.pattern)]
 KeyStatus = Literal["GENERATED", "PUBLISHED", "ACTIVE", "RETIRING", "RETIRED", "COMPROMISED"]
 
 PUBLISH_LEAD = timedelta(hours=24)  # publish before first use (ADR-024, DDL check)
@@ -22,10 +25,10 @@ JWKS_MAX_AGE_SECONDS = 300  # ADR-024
 
 
 class KeyRegistration(BaseModel):
-    """Register a key created in Vault transit: its reference and public JWK only."""
+    """Register a Key Vault key version: ``akv-key:<vault>/<key>/<version>`` and its public JWK."""
 
     model_config = _STRICT
-    key_reference: VaultReference
+    key_reference: KeyReference
     public_jwk: dict[str, Any]
     reason: Reason
 

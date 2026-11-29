@@ -1,4 +1,6 @@
 # Central Enterprise IAM
+> **Key custody (ADR-039, 29 November 2026):** secrets, signing keys and certificates are held in **Azure Key Vault** (Premium, HSM-backed) with AKS Workload Identity. Where this document says "Vault" or "Vault transit", read Azure Key Vault and its key **sign** operation.
+
 ## Production Architecture & Development Blueprint v1.2
 
 **Document type:** Architecture and implementation specification  
@@ -1352,7 +1354,7 @@ Acceptance criteria:
 
 Deliverables:
 
-- Platform multi-tenant Entra application with certificate credential in Vault (ADR-018).
+- Platform multi-tenant Entra application with certificate credential in Azure Key Vault (ADR-018, ADR-039).
 - Home-realm discovery (ADR-021).
 - Authorization initiation: PKCE S256, state, nonce, `resource`, `prompt`, `max_age`.
 - Upstream Entra request with PKCE, the transaction cookie and the callback.
@@ -1361,8 +1363,8 @@ Deliverables:
 - Assurance mapping and step-up (ADR-022).
 - SSO session creation, cookie rotation and reuse rules (ADR-016).
 - Admin token session check: the admin authorizer verifies the token's `sid` against an active SSO session, so signing out ends admin access immediately rather than at token expiry.
-- Vault client (KV read through workload identity; local Vault dev container) and secret resolution for customer-app IdPs (ADR-036): at most a 5-minute cache, and one Vault re-read on Entra `invalid_client`.
-- Credential health-check job (daily, per `CUSTOMER_APP` IdP): reads `expires_at` from Vault, test-authenticates to Entra with client credentials, records the observed status, and alerts at 30/14/7/1 days and on any failure.
+- Azure Key Vault client (official Azure SDK; AKS Workload Identity, `az login` against a dev Key Vault locally) and secret resolution for customer-app IdPs (ADR-036, ADR-039): at most a 5-minute cache, and one re-read on Entra `invalid_client`.
+- Credential health-check job (daily, per `CUSTOMER_APP` IdP): reads the secret's expiry from Key Vault, test-authenticates to Entra with client credentials, records the observed status, and alerts at 30/14/7/1 days and on any failure.
 - Rate limiting (Redis) on public protocol endpoints (`/authorize`, callback, `/token`, `/introspect`) and on the admin API, per client and per source IP.
 - **Verification gate:** Entra claim behaviour confirmed and recorded in SDD §5.2.
 
@@ -1379,7 +1381,7 @@ Deliverables:
 
 - Authorization code storage and redemption (60 s, single use, family revocation on replay).
 - Client authentication: `private_key_jwt` (issuer audience rule, `jti` cache), mTLS, `client_secret_basic`.
-- ID-token and RFC 9068 access-token issuance via Vault RS256; JWKS with rotation overlap.
+- ID-token and RFC 9068 access-token issuance signed by the Azure Key Vault HSM key (RS256); JWKS with rotation overlap; Key Vault sign throughput checked against peak token rate (ADR-039).
 - Discovery and RFC 8414 metadata; `iss` authorization-response parameter.
 - Refresh-token rotation, replay detection and down-scoping.
 - `client_credentials` for tenant-bound `SERVICE` clients.

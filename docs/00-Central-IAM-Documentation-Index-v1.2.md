@@ -46,7 +46,7 @@ A document must not silently override another. If an implementation issue expose
 13. ID tokens go to OIDC clients. Access tokens are RFC 9068 `at+jwt`, RS256, single-audience, 5 minutes by default. ID tokens are never API bearer tokens (ADR-024).
 14. Entra performs primary authentication and MFA. Central IAM maps Conditional Access authentication-context evidence to assurance levels, and `UNKNOWN` never satisfies MFA (ADR-022).
 15. Refresh tokens are opaque, stored only as keyed digests, rotated atomically, replay-protected and bounded by the SSO-session absolute lifetime.
-16. Private signing keys remain in Vault. PostgreSQL stores public key metadata and external references only.
+16. Private signing keys remain in Azure Key Vault (HSM-backed, ADR-039). PostgreSQL stores public key metadata and external references only.
 17. APIs validate access tokens locally with cached JWKS. High-risk APIs use introspection for immediate revocation (ADR-031).
 18. PostgreSQL RLS is defense in depth. The app never connects as owner or superuser.
 19. Administrative mutations are attributable and written through `SECURITY DEFINER` audit functions inside the business transaction, with transactional outbox delivery (ADR-027).
