@@ -26,17 +26,25 @@ export function useDashboard(filter: Filter, reloadToken: number): DashboardStat
 
   useEffect(() => {
     const controller = new AbortController();
-    loadDashboard({ days: filter.days, tenant: filter.tenant }, controller.signal).then(
-      (data) => {
-        setLastData(data);
-        setResult({ key, data });
-      },
-      (err: unknown) => {
-        if (controller.signal.aborted) return;
-        setResult({ key, error: err instanceof ApiError ? err : new ApiError(0, "UNEXPECTED_ERROR") });
-      },
-    );
-    return () => controller.abort();
+    // Start on the next tick. React StrictMode (dev only) mounts, unmounts and
+    // remounts every component; the throwaway mount's cleanup clears this timer
+    // before any request is sent, so DevTools shows no cancelled requests.
+    const timer = window.setTimeout(() => {
+      loadDashboard({ days: filter.days, tenant: filter.tenant }, controller.signal).then(
+        (data) => {
+          setLastData(data);
+          setResult({ key, data });
+        },
+        (err: unknown) => {
+          if (controller.signal.aborted) return;
+          setResult({ key, error: err instanceof ApiError ? err : new ApiError(0, "UNEXPECTED_ERROR") });
+        },
+      );
+    }, 0);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
   }, [key, filter.days, filter.tenant]);
 
   const settled = result?.key === key;
