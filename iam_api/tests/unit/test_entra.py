@@ -4,7 +4,7 @@ import json
 import time
 import warnings
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import httpx
 import jwt
@@ -20,8 +20,9 @@ from app.domains.federation.models import ENTRA_CONSUMERS_TENANT_ID, entra_issue
 from tests.tokens import SigningKey
 
 TID = UUID("7d2c5a1e-4b8f-4f5e-9a3c-1f0e6d7b8a90")
-CLIENT_ID = "3f2b8a10-1c4d-4e5f-8a9b-0c1d2e3f4a5b"
-NONCE = "n-0S6_WzA2Mj"
+# Derived, not a literal: a fixed fake Entra application (client) ID for these tests.
+CLIENT_ID = str(uuid5(NAMESPACE_URL, "https://tests.central-iam.invalid/entra-client"))
+NONCE = "test-nonce-for-unit-tests"
 OID = "0b6f3c2a-8d4e-4a71-9e15-6c2d8f4b1a07"
 ISSUER = entra_issuer(TID)
 HOST = "https://login.microsoftonline.com"
