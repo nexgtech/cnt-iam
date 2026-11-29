@@ -10,6 +10,7 @@ from app.api.admin import (
     identity_providers,
     me,
     memberships,
+    platform_admins,
     tenant_applications,
     tenants,
 )
@@ -25,3 +26,4 @@ router.include_router(tenant_applications.router)
 router.include_router(api_resources.router)
 router.include_router(grants.router)
 router.include_router(audit_events.router)
+router.include_router(platform_admins.router)

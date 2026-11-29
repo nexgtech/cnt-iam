@@ -267,6 +267,42 @@ How it is protected (ADR-037):
 
 Authentication events (`auth_events`) are not searchable yet; they will get a similar function.
 
+## Platform administrators (Sprint 1 step 9)
+
+`/iam/api/v1/admin/platform-admins` manages who holds `PLATFORM_ADMIN`, `SECURITY_ADMIN` or `AUDITOR` (ADR-029, SDD §13.3). Every change is high-impact (authentication within 15 minutes) and audited in the platform tenant.
+
+| Method and path | Who | Purpose |
+|---|---|---|
+| `GET /platform-admins` | every role | Assignments, newest first, with each person's display name, email and Entra `oid` (filter `status`, `principal_id`) |
+| `POST /platform-admins` | `PLATFORM_ADMIN` | Propose a role: `PENDING` |
+| `POST /platform-admins/{id}/approve` · `/reject` | `SECURITY_ADMIN` | Decide a proposal |
+| `POST /platform-admins/{id}/revoke` | `SECURITY_ADMIN` | Revoke an active or pending assignment |
+
+Rules:
+- **Two people, always:** nobody can propose a role for themselves, and a proposal must be decided by someone who is neither its proposer nor its recipient. The database enforces this too.
+- The recipient must be an ACTIVE human principal with an ACTIVE, unexpired **membership in the platform tenant**.
+- **Revocation is immediate:** every admin request re-checks assignments online, so the revoked person's next request is refused.
+- **No lockout:** revoking the last active holder of a role is refused; approve a replacement first. Concurrent revocations are serialized, so two security admins revoking each other leaves one.
+- A proposal can carry `expires_at`; one that has expired can't be approved, and an expired assignment reads `EXPIRED`.
+
+Adding a second administrator (each step by a different person where required):
+
+```sh
+# 1. PLATFORM_ADMIN: add the person to the platform tenant by their Entra object ID.
+curl -s -X POST "http://localhost:8000/iam/api/v1/admin/tenants/$PLATFORM_TENANT_ID/memberships" \
+  -H "Authorization: Bearer $PA_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"oid": "<their Entra object ID>", "display_name": "Second Admin"}'
+
+# 2. PLATFORM_ADMIN: propose the role (use the principal_id from step 1).
+curl -s -X POST http://localhost:8000/iam/api/v1/admin/platform-admins \
+  -H "Authorization: Bearer $PA_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"principal_id": "<principal_id>", "admin_role": "SECURITY_ADMIN", "reason": "on-call rotation"}'
+
+# 3. A different SECURITY_ADMIN: approve it.
+curl -s -X POST "http://localhost:8000/iam/api/v1/admin/platform-admins/$ASSIGNMENT_ID/approve" \
+  -H "Authorization: Bearer $SA_TOKEN" -H 'Content-Type: application/json' -d '{"reason": "approved"}'
+```
+
 ## Run with PostgreSQL and Redis
 
 From the repository root:
