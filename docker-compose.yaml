@@ -53,6 +53,9 @@ services:
       REDIS_URL: redis://redis:6379/0
       # Optional: client-secret HMAC keys (see .env.example). Empty = not configured.
       CLIENT_SECRET_HMAC_KEYS: ${CLIENT_SECRET_HMAC_KEYS:-}
+      # Local env: secret references (ADR-036/039) must be passed explicitly; never load the
+      # whole .env here (it holds the database superuser password). Outside local: akv: only.
+      NEXGTECH_ENTRA_SECRET: ${NEXGTECH_ENTRA_SECRET:-}
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
