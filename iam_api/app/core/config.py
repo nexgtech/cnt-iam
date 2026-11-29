@@ -22,6 +22,38 @@ FORBIDDEN_DB_USERS = frozenset({"postgres", *PRIVILEGED_DB_ROLES})
 
 PostgresSslMode = Literal["disable", "allow", "prefer", "require", "verify-ca", "verify-full"]
 
+MIN_HMAC_KEY_BYTES = 32
+
+
+def parse_hmac_keyring(raw: str) -> dict[int, bytes]:
+    """Parse ``"<version>:<base64url key>,..."`` into ``{version: key}``.
+
+    Raises:
+        ValueError: On a malformed entry, duplicate version or short key. The
+            message never contains key material.
+    """
+    import base64  # noqa: PLC0415 - only needed when keys are configured
+    import binascii  # noqa: PLC0415
+
+    keys: dict[int, bytes] = {}
+    for position, entry in enumerate((e.strip() for e in raw.split(",") if e.strip()), 1):
+        version_text, sep, encoded = entry.partition(":")
+        if not sep or not version_text.isdigit() or int(version_text) < 1:
+            raise ValueError(f"entry {position} must be '<version>:<base64url key>'")
+        version = int(version_text)
+        if version in keys:
+            raise ValueError(f"version {version} appears more than once")
+        try:
+            key = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        except (binascii.Error, ValueError):
+            raise ValueError(f"version {version} is not valid base64url") from None
+        if len(key) < MIN_HMAC_KEY_BYTES:
+            raise ValueError(f"version {version} must be at least {MIN_HMAC_KEY_BYTES} bytes")
+        keys[version] = key
+    if not keys:
+        raise ValueError("no keys configured")
+    return keys
+
 
 class Environment(StrEnum):
     """Deployment environment."""
@@ -73,6 +105,26 @@ class Settings(BaseSettings):
     # Comma-separated client_ids allowed to call the admin API (the admin
     # console). Required outside local. Locally defaults to the dev signer's client.
     admin_client_ids: str | None = None
+
+    # HMAC keys for client-secret digests (ADR-025, DDD §9): "<version>:<base64url key>"
+    # pairs, comma-separated, each key >= 32 bytes. The highest version signs new
+    # secrets; older versions still verify existing ones during key rotation.
+    # Injected from Vault. Optional: without it, client secrets cannot be issued
+    # (private_key_jwt still works).
+    client_secret_hmac_keys: SecretStr | None = None
+
+    @field_validator("client_secret_hmac_keys", mode="before")
+    @classmethod
+    def _empty_hmac_keys_means_unset(cls, value: object) -> object:
+        # docker-compose passes "" for an unset variable.
+        return None if value == "" else value
+
+    @field_validator("client_secret_hmac_keys")
+    @classmethod
+    def _validate_hmac_keys(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            parse_hmac_keyring(value.get_secret_value())  # raises without echoing the keys
+        return value
 
     @field_validator("trusted_proxies", "admin_client_ids")
     @classmethod

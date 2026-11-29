@@ -98,3 +98,71 @@ async def revoke_sessions(
     ).fetchone()
     assert row is not None  # noqa: S101 - aggregate query always returns a row
     return RevocationCounts(**{key: int(value) for key, value in row.items()})
+
+
+# One application's sessions in the tenant in context. Unlike ``_REVOKE_SQL`` the
+# users' SSO sessions stay active: only this application loses access.
+_REVOKE_APPLICATION_SQL = """
+WITH revoked_app AS (
+  UPDATE central_iam.application_sessions a
+     SET status = 'REVOKED', revoked_at = now(), revocation_reason = %(reason)s
+   WHERE a.tenant_id = %(tenant)s AND a.application_id = %(app)s AND a.status = 'ACTIVE'
+  RETURNING a.id, a.sso_session_id, a.application_id),
+revoked_families AS (
+  UPDATE central_iam.refresh_token_families f
+     SET status = 'REVOKED', revoked_at = now(), revocation_reason = %(reason)s
+   WHERE f.tenant_id = %(tenant)s AND f.status = 'ACTIVE'
+     AND f.application_session_id IN (SELECT id FROM revoked_app)
+  RETURNING f.id),
+revoked_tokens AS (
+  UPDATE central_iam.refresh_tokens t
+     SET status = 'REVOKED', revoked_at = now()
+   WHERE t.tenant_id = %(tenant)s AND t.status = 'ACTIVE'
+     AND t.family_id IN (SELECT id FROM revoked_families)
+  RETURNING t.id),
+queued AS (
+  INSERT INTO central_iam.logout_notifications (tenant_id, sso_session_id, application_id)
+  SELECT DISTINCT %(tenant)s::uuid, ra.sso_session_id, ra.application_id
+    FROM revoked_app ra
+    JOIN central_iam.applications app
+      ON app.id = ra.application_id AND app.backchannel_logout_uri IS NOT NULL
+  ON CONFLICT (sso_session_id, application_id) DO NOTHING
+  RETURNING id)
+SELECT (SELECT count(*) FROM revoked_app)      AS application_sessions,
+       (SELECT count(*) FROM revoked_families) AS refresh_token_families,
+       (SELECT count(*) FROM revoked_tokens)   AS refresh_tokens,
+       (SELECT count(*) FROM queued)           AS logout_notifications
+"""
+
+
+@dataclass(frozen=True)
+class ApplicationRevocationCounts:
+    """How much revoking one application's sessions affected."""
+
+    application_sessions: int = 0
+    refresh_token_families: int = 0
+    refresh_tokens: int = 0
+    logout_notifications: int = 0
+
+    def __add__(self, other: "ApplicationRevocationCounts") -> "ApplicationRevocationCounts":
+        return ApplicationRevocationCounts(
+            self.application_sessions + other.application_sessions,
+            self.refresh_token_families + other.refresh_token_families,
+            self.refresh_tokens + other.refresh_tokens,
+            self.logout_notifications + other.logout_notifications,
+        )
+
+
+async def revoke_application_sessions(
+    conn: Connection, *, tenant_id: UUID, application_id: UUID, reason: str
+) -> ApplicationRevocationCounts:
+    """Revoke one application's sessions, refresh tokens and queue back-channel logout
+    in ``tenant_id`` (the tenant set in the transaction's context)."""
+    row = await (
+        await conn.execute(
+            _REVOKE_APPLICATION_SQL,
+            {"tenant": tenant_id, "app": application_id, "reason": reason},
+        )
+    ).fetchone()
+    assert row is not None  # noqa: S101 - aggregate query always returns a row
+    return ApplicationRevocationCounts(**{key: int(value) for key, value in row.items()})
