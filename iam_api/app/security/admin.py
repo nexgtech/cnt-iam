@@ -57,6 +57,7 @@ class Capability(StrEnum):
     IDP_WRITE = "idp.write"
     SIGNING_KEY_READ = "signing_key.read"
     SIGNING_KEY_WRITE = "signing_key.write"
+    SESSION_READ = "session.read"
     SESSION_REVOKE = "session.revoke"
     ADMIN_ASSIGNMENT_READ = "admin_assignment.read"
     ADMIN_ASSIGNMENT_PROPOSE = "admin_assignment.propose"
@@ -78,6 +79,7 @@ ROLE_MATRIX: Final[dict[Capability, frozenset[AdminRole]]] = {
     Capability.IDP_WRITE: frozenset({_SA}),
     Capability.SIGNING_KEY_READ: frozenset({_SA, _AU}),
     Capability.SIGNING_KEY_WRITE: frozenset({_SA}),
+    Capability.SESSION_READ: frozenset({_SA, _AU}),
     Capability.SESSION_REVOKE: frozenset({_SA}),
     Capability.ADMIN_ASSIGNMENT_READ: _ALL,
     Capability.ADMIN_ASSIGNMENT_PROPOSE: frozenset({_PA}),

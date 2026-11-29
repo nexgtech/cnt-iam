@@ -6,8 +6,8 @@ One statement, in the caller's tenant-scoped transaction:
 * queues a back-channel logout notification for every revoked application
   session whose application registered a ``backchannel_logout_uri``.
 
-Scope is the tenant in context, optionally narrowed to one principal or to
-sessions created through one identity provider.
+Scope is the tenant in context, optionally narrowed to one principal, to
+sessions created through one identity provider, or to one SSO session.
 """
 
 from dataclasses import dataclass
@@ -22,13 +22,15 @@ WITH revoked_sso AS (
    WHERE tenant_id = %(tenant)s AND status = 'ACTIVE'
      AND (%(principal)s::uuid IS NULL OR principal_id = %(principal)s::uuid)
      AND (%(idp)s::uuid IS NULL OR identity_provider_id = %(idp)s::uuid)
+     AND (%(sso)s::uuid IS NULL OR id = %(sso)s::uuid)
   RETURNING id),
 revoked_app AS (
   UPDATE central_iam.application_sessions a
      SET status = 'REVOKED', revoked_at = now(), revocation_reason = %(reason)s
    WHERE a.tenant_id = %(tenant)s AND a.status = 'ACTIVE'
      AND (a.sso_session_id IN (SELECT id FROM revoked_sso)
-          OR (%(principal)s::uuid IS NULL AND %(idp)s::uuid IS NULL))
+          OR (%(principal)s::uuid IS NULL AND %(idp)s::uuid IS NULL
+              AND %(sso)s::uuid IS NULL))
   RETURNING a.id, a.sso_session_id, a.application_id),
 revoked_families AS (
   UPDATE central_iam.refresh_token_families f
@@ -83,8 +85,9 @@ async def revoke_sessions(
     reason: str,
     principal_id: UUID | None = None,
     identity_provider_id: UUID | None = None,
+    sso_session_id: UUID | None = None,
 ) -> RevocationCounts:
-    """Revoke sessions in ``tenant_id`` (optionally one principal's, or one IdP's)."""
+    """Revoke sessions in ``tenant_id``: all, one principal's, one IdP's, or one SSO session."""
     row = await (
         await conn.execute(
             _REVOKE_SQL,
@@ -93,6 +96,7 @@ async def revoke_sessions(
                 "reason": reason,
                 "principal": principal_id,
                 "idp": identity_provider_id,
+                "sso": sso_session_id,
             },
         )
     ).fetchone()

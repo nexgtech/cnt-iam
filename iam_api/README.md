@@ -325,6 +325,17 @@ Keep a **published standby key** at all times: if the active key is compromised,
 
 Creating keys inside Vault from the API arrives with the Vault client (Sprint 2). The local dev signer (`dev-local:` keys, ADR-035) is unchanged; such keys appear in JWKS only when `ENVIRONMENT=local` and can't be registered through this API.
 
+## Sessions (Sprint 1 step 11)
+
+`/iam/api/v1/admin/tenants/{tenant_id}/sessions` searches and revokes users' Central IAM SSO sessions in a tenant (SDD §13.3: `SECURITY_ADMIN` revokes, high-impact; `SECURITY_ADMIN` and `AUDITOR` read). Requests run in the tenant's RLS scope.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /sessions` | SSO sessions, newest first, with the person (display name, email), assurance level, expiry and the applications signed in under each. Filters `principal_id`, `status` (`ACTIVE`, `REVOKED`, `EXPIRED`); keyset paging |
+| `POST /sessions/revoke` | Exactly one of: `{"sso_session_id": …}` (one session), `{"principal_id": …}` (everything of one person), `{"all_sessions": true}` (the whole tenant). Needs a `reason` |
+
+Revocation uses the shared workflow (DDD §9) in one transaction: the SSO sessions, their application sessions, refresh-token families and tokens are revoked, and back-channel logout is queued for applications that registered it. Refreshes stop at once; access tokens already issued expire within 5 minutes. Responses never include cookie digests or token material, and another tenant's sessions are invisible (404).
+
 ## Run with PostgreSQL and Redis
 
 From the repository root:

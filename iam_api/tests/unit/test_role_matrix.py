@@ -23,6 +23,7 @@ EXPECTED: dict[Capability, set[AdminRole]] = {
     Capability.IDP_WRITE: {SA},
     Capability.SIGNING_KEY_READ: {SA, AU},  # PLATFORM_ADMIN has no signing-key access
     Capability.SIGNING_KEY_WRITE: {SA},
+    Capability.SESSION_READ: {SA, AU},
     Capability.SESSION_REVOKE: {SA},
     Capability.ADMIN_ASSIGNMENT_READ: {PA, SA, AU},
     Capability.ADMIN_ASSIGNMENT_PROPOSE: {PA},
