@@ -124,7 +124,14 @@ Validate the document against a versioned JSON schema in the service layer befor
 **`identity_providers`**:
 - Identity: `id`, `tenant_id`, `provider_type` = `ENTRA_ID`, `entra_tenant_id` (`tid`), `issuer` (exact `https://login.microsoftonline.com/{tid}/v2.0`), `authority_url`, `status`.
 - Mapping: `assurance_context_map` (JSON mapping `acrs` IDs to levels), `allowed_claims`.
-- Rules: partial unique index on `issuer` where status ≠ `RETIRED`, so one directory belongs to one tenant. No per-tenant client secret column; the platform Entra credential lives in Vault (ADR-018).
+- Rules: partial unique index on `issuer` where status ≠ `RETIRED`, so one directory belongs to one tenant.
+- App ownership (ADR-036, migration `011`): `app_ownership` is `PLATFORM_APP` (the platform credential lives in Vault, ADR-018) or `CUSTOMER_APP`. A customer app adds:
+  - `entra_client_id` and `client_auth_method`;
+  - `client_secret_reference`: `vault:<path>` only; the value is never stored;
+  - `certificate_thumbprint`, for certificate auth only;
+  - observed state: `credential_status`, `credential_expires_at`, `credential_checked_at`, `credential_check_code`.
+
+  A check constraint makes the two ownership shapes mutually exclusive.
 
 **`external_identities`**:
 - Columns: `id`, `tenant_id`, `identity_provider_id`, `principal_id`, `issuer`, `subject` (Entra `oid`), `provider_sub` (diagnostic only, never used for lookup), `is_guest`, display attributes (`email`, `display_name`), `first_linked_at`, `last_authenticated_at`.
@@ -394,6 +401,7 @@ Fresh-install baseline in `iam_api/migrations/`, applied in order by a superuser
 | 8 | `008_audit_events.sql` | Partitioned `auth_events`/`audit_events`, `audit_export_outbox`, partition functions, partitions through December 2027 |
 | 9 | `009_constraints_and_rls.sql` | Actor FKs and metadata triggers; integrity triggers (redirect URIs, credentials, service binding, introspection client, session lifetimes); forced RLS on 16 tables |
 | 10 | `010_functions_and_grants.sql` | `set_request_context`, `record_audit_event`, `record_auth_event`, `resolve_*` lookups, function ownership, all grants |
+| 11 | `011_idp_client_credentials.sql` | Customer-owned Entra apps: client ID, auth method, Vault secret reference, observed credential status (ADR-036). First forward script. |
 
 **Applying scripts: `python -m app.ops.migrate`.** The runner keeps a checksummed history in `central_iam.schema_migrations` (created by `001`; append-only; no runtime access). On each run it applies only pending scripts and records each one as soon as it succeeds. It **refuses** if:
 - a recorded script was edited (SHA-256 mismatch);

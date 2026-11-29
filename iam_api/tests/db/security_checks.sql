@@ -184,6 +184,28 @@ SELECT pg_temp.expect_error(
             'https://login.microsoftonline.com/common/v2.0', 'https://login.microsoftonline.com/common/v2.0')$$,
   'common/organizations authority is impossible');
 
+-- ---------------------------------------------------------------- customer-app IdPs (011)
+SELECT pg_temp.ctx('a0000000-0000-0000-0000-00000000000a', 'ad000000-0000-0000-0000-0000000000ad');
+SELECT pg_temp.expect_error(
+  $$UPDATE central_iam.identity_providers SET app_ownership = 'CUSTOMER_APP', entra_client_id = gen_random_uuid(),
+      client_auth_method = 'CLIENT_SECRET', client_secret_reference = 'Ab8Q~raw.secret-value_12345', credential_status = 'UNKNOWN'
+    WHERE id = 'a2000000-0000-0000-0000-0000000000a2'$$,
+  'a raw secret value is rejected as client_secret_reference');
+SELECT pg_temp.expect_error(
+  $$UPDATE central_iam.identity_providers SET app_ownership = 'CUSTOMER_APP', credential_status = 'UNKNOWN'
+    WHERE id = 'a2000000-0000-0000-0000-0000000000a2'$$,
+  'CUSTOMER_APP requires client id, auth method and secret reference');
+SELECT pg_temp.expect_error(
+  $$UPDATE central_iam.identity_providers SET client_secret_reference = 'vault:kv/central-iam/x'
+    WHERE id = 'a2000000-0000-0000-0000-0000000000a2'$$,
+  'PLATFORM_APP identity providers carry no client credentials');
+UPDATE central_iam.identity_providers SET app_ownership = 'CUSTOMER_APP', entra_client_id = gen_random_uuid(),
+    client_auth_method = 'CLIENT_SECRET', client_secret_reference = 'vault:kv/central-iam/tenants/a/entra', credential_status = 'UNKNOWN'
+  WHERE id = 'a2000000-0000-0000-0000-0000000000a2';
+SELECT pg_temp.expect((SELECT credential_status = 'UNKNOWN' FROM central_iam.identity_providers
+                        WHERE id = 'a2000000-0000-0000-0000-0000000000a2'),
+  'customer-app IdP with a Vault reference is accepted');
+
 -- ---------------------------------------------------------------- applications
 SELECT pg_temp.ctx(NULL, 'ad000000-0000-0000-0000-0000000000ad');
 SELECT pg_temp.expect_error(

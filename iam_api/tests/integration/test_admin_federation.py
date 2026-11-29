@@ -583,3 +583,190 @@ async def test_memberships_need_platform_admin_to_write(
     assert (
         await admin_api.client.get(f"{TENANTS}/{tenant_id}/memberships", headers=security_only)
     ).status_code == 200
+
+
+# --- Customer-owned Entra apps (ADR-036)
+
+VAULT_REF = "vault:kv/central-iam/tenants/acme/entra"
+RAW_SECRET = "Xq8Q~abcDEF.ghiJKL-mno_pqrSTUvwx12345"  # what an Entra secret looks like
+
+
+def customer_app(**extra: Any) -> dict[str, Any]:
+    return {
+        "provider_name": "Acme-owned Entra app",
+        "entra_tenant_id": str(uuid4()),
+        "app_ownership": "CUSTOMER_APP",
+        "entra_client_id": str(uuid4()),
+        "client_auth_method": "CLIENT_SECRET",
+        "client_secret_reference": VAULT_REF,
+        **extra,
+    }
+
+
+async def test_create_customer_app_idp(
+    admin_api: AdminApi, admin: dict[str, str], superuser: psycopg.Connection[Any]
+) -> None:
+    tenant_id = await new_tenant(admin_api, admin)
+    body = customer_app()
+    response = await admin_api.client.post(
+        f"{TENANTS}/{tenant_id}/identity-providers", json=body, headers=admin
+    )
+    assert response.status_code == 201, response.text
+    idp = response.json()
+    assert idp["app_ownership"] == "CUSTOMER_APP"
+    assert idp["entra_client_id"] == body["entra_client_id"]
+    assert idp["client_secret_reference"] == VAULT_REF
+    assert idp["credential_status"] == "UNKNOWN"  # nothing observed until the health check runs
+    assert idp["credential_expires_at"] is None
+    after = superuser.execute(
+        "SELECT after_state FROM central_iam.audit_events WHERE resource_id = %s AND action = 'identity_provider.create'",
+        (idp["id"],),
+    ).fetchone()
+    assert after is not None and after[0]["client_secret_reference"] == VAULT_REF
+
+
+@pytest.mark.parametrize(
+    ("override", "code"),
+    [
+        ({"entra_client_id": None}, None),
+        ({"client_secret_reference": None}, None),
+        ({"client_auth_method": "CERTIFICATE"}, None),  # certificate needs a thumbprint
+        ({"app_ownership": "PLATFORM_APP"}, None),  # platform app takes no credentials
+        ({"client_secret_reference": RAW_SECRET}, "INVALID_SECRET_REFERENCE"),
+        ({"client_secret_reference": "vault:KV/Upper"}, "INVALID_SECRET_REFERENCE"),
+        ({"client_secret_reference": "https://vault.example.com/x"}, "INVALID_SECRET_REFERENCE"),
+    ],
+)
+async def test_customer_app_validation(
+    admin_api: AdminApi, admin: dict[str, str], override: dict[str, Any], code: str | None
+) -> None:
+    tenant_id = await new_tenant(admin_api, admin)
+    body = {k: v for k, v in customer_app(**override).items() if v is not None}
+    response = await admin_api.client.post(
+        f"{TENANTS}/{tenant_id}/identity-providers", json=body, headers=admin
+    )
+    assert response.status_code == 422
+    if code:
+        assert response.json()["code"] == code
+    assert RAW_SECRET not in response.text  # a pasted secret is never echoed back
+
+
+async def test_env_reference_allowed_locally(admin_api: AdminApi, admin: dict[str, str]) -> None:
+    tenant_id = await new_tenant(admin_api, admin)
+    response = await admin_api.client.post(
+        f"{TENANTS}/{tenant_id}/identity-providers",
+        json=customer_app(client_secret_reference="env:ACME_ENTRA_CLIENT_SECRET"),
+        headers=admin,
+    )
+    assert response.status_code == 201  # the test app runs with ENVIRONMENT=local
+
+
+async def test_changing_the_reference_resets_observed_status(
+    admin_api: AdminApi, admin: dict[str, str], superuser: psycopg.Connection[Any]
+) -> None:
+    tenant_id = await new_tenant(admin_api, admin)
+    idp = (
+        await admin_api.client.post(
+            f"{TENANTS}/{tenant_id}/identity-providers", json=customer_app(), headers=admin
+        )
+    ).json()
+    superuser.execute(
+        "UPDATE central_iam.identity_providers SET credential_status = 'OK', "
+        "credential_expires_at = now() + interval '200 days', credential_checked_at = now() WHERE id = %s",
+        (idp["id"],),
+    )
+    url = f"{TENANTS}/{tenant_id}/identity-providers/{idp['id']}"
+    etag = (await admin_api.client.get(url, headers=admin)).headers["etag"]
+    moved = await admin_api.client.patch(
+        url,
+        json={"client_secret_reference": "vault:kv/central-iam/tenants/acme/entra-v2"},
+        headers={**admin, "If-Match": etag},
+    )
+    assert moved.status_code == 200, moved.text
+    body = moved.json()
+    assert body["client_secret_reference"] == "vault:kv/central-iam/tenants/acme/entra-v2"
+    assert body["credential_status"] == "UNKNOWN"
+    assert body["credential_expires_at"] is None
+
+
+async def test_platform_app_cannot_take_credentials(
+    admin_api: AdminApi, admin: dict[str, str]
+) -> None:
+    tenant_id = await new_tenant(admin_api, admin)
+    idp = await new_idp(admin_api, admin, tenant_id)
+    response = await admin_api.client.patch(
+        f"{TENANTS}/{tenant_id}/identity-providers/{idp['id']}",
+        json={"client_secret_reference": VAULT_REF},
+        headers={**admin, "If-Match": '"1"'},
+    )
+    assert response.status_code == 422
+    assert response.json()["code"] == "NOT_A_CUSTOMER_APP"
+
+
+@pytest.mark.parametrize(
+    ("observed", "allowed"),
+    [("UNKNOWN", True), ("OK", True), ("INVALID", False), ("EXPIRED", False)],
+)
+async def test_activation_refuses_known_bad_credentials(
+    admin_api: AdminApi,
+    admin: dict[str, str],
+    superuser: psycopg.Connection[Any],
+    observed: str,
+    allowed: bool,
+) -> None:
+    tenant_id = await new_tenant(admin_api, admin)
+    idp = (
+        await admin_api.client.post(
+            f"{TENANTS}/{tenant_id}/identity-providers", json=customer_app(), headers=admin
+        )
+    ).json()
+    superuser.execute(
+        "UPDATE central_iam.identity_providers SET credential_status = %s WHERE id = %s",
+        (observed, idp["id"]),
+    )
+    response = await set_idp_status(admin_api, admin, tenant_id, idp, "ACTIVE")
+    if allowed:
+        assert response.status_code == 200, response.text
+    else:
+        assert response.status_code == 409
+        assert response.json()["code"] == "IDENTITY_PROVIDER_CREDENTIAL_UNUSABLE"
+
+
+async def test_credential_attention_report(
+    admin_api: AdminApi, admin: dict[str, str], superuser: psycopg.Connection[Any]
+) -> None:
+    tenant_id = await new_tenant(admin_api, admin)
+    ids = {}
+    for name, status, days in (
+        ("unchecked", "UNKNOWN", None),
+        ("soon", "OK", 10),
+        ("healthy", "OK", 120),
+        ("broken", "INVALID", 300),
+    ):
+        idp = (
+            await admin_api.client.post(
+                f"{TENANTS}/{tenant_id}/identity-providers",
+                json=customer_app(provider_name=name),
+                headers=admin,
+            )
+        ).json()
+        superuser.execute(
+            "UPDATE central_iam.identity_providers SET credential_status = %s, "
+            "credential_expires_at = CASE WHEN %s::int IS NULL THEN NULL ELSE now() + make_interval(days => %s::int) END "
+            "WHERE id = %s",
+            (status, days, days, idp["id"]),
+        )
+        ids[name] = idp["id"]
+    report = await admin_api.client.get(
+        "/iam/api/v1/admin/identity-provider-credentials/attention",
+        params={"within_days": 30},
+        headers=admin,
+    )
+    assert report.status_code == 200, report.text
+    flagged = {
+        i["provider_name"] for i in report.json() if i["identity_provider_id"] in ids.values()
+    }
+    assert flagged == {"unchecked", "soon", "broken"}  # healthy (expires in 120 days) is not listed
+    item = next(i for i in report.json() if i["identity_provider_id"] == ids["broken"])
+    assert item["tenant_id"] == tenant_id
+    assert item["credential_status"] == "INVALID"

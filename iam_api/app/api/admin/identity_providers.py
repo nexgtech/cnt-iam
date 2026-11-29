@@ -7,10 +7,11 @@ high-impact (IDP_WRITE): IdP trust decides who can sign in to a tenant.
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.api.admin.common import (
     AuditMeta,
+    admin_db,
     audit,
     audit_conflict,
     not_found,
@@ -22,6 +23,7 @@ from app.api.admin.common import (
 from app.core.errors import ApiError
 from app.domains.federation import service
 from app.domains.federation.models import (
+    CredentialAttentionItem,
     IdentityProvider,
     IdentityProviderCreate,
     IdentityProviderStatusChange,
@@ -52,7 +54,12 @@ async def create_identity_provider(
     meta = AuditMeta.from_request(request)
     try:
         async with tenant_scope(request, tenant_id, admin) as conn:
-            row = await service.create_idp(conn, tenant_id, body)
+            row = await service.create_idp(
+                conn,
+                tenant_id,
+                body,
+                allow_env_references=request.app.state.settings.is_local,
+            )
             await audit(
                 conn,
                 meta,
@@ -114,7 +121,13 @@ async def update_identity_provider(
     meta = AuditMeta.from_request(request)
     try:
         async with tenant_scope(request, tenant_id, admin) as conn:
-            before, after = await service.update_idp(conn, idp_id, expected, body)
+            before, after = await service.update_idp(
+                conn,
+                idp_id,
+                expected,
+                body,
+                allow_env_references=request.app.state.settings.is_local,
+            )
             await audit(
                 conn,
                 meta,
@@ -189,3 +202,37 @@ async def change_identity_provider_status(
         revoked_sso_sessions=counts.sso_sessions,
         queued_logout_notifications=counts.logout_notifications,
     )
+
+
+# ---------------------------------------------------------------- credential health (ADR-036)
+# For CUSTOMER_APP identity providers the client secret and its expiry live in
+# Vault, maintained by an administrator. Central IAM records what it observes
+# (expiry read from Vault, health check against Entra: Sprint 2) and reports
+# anything that could stop users signing in.
+
+credentials_router = APIRouter(
+    prefix="/identity-provider-credentials", tags=["admin: identity providers"]
+)
+
+
+@credentials_router.get("/attention")
+async def credentials_needing_attention(
+    request: Request,
+    admin: ReadAdmin,
+    within_days: Annotated[int, Query(ge=0, le=90)] = 30,
+) -> list[CredentialAttentionItem]:
+    """Customer-app IdPs in any tenant whose credential is unchecked, failing, expired,
+    or expiring within ``within_days``: the list to act on before users are affected."""
+    database = admin_db(request)
+    async with database.platform_transaction(admin.principal_id) as conn:
+        tenants = await (
+            await conn.execute(
+                "SELECT id FROM central_iam.tenants WHERE status <> 'RETIRED' ORDER BY id"
+            )
+        ).fetchall()
+    items: list[CredentialAttentionItem] = []
+    for tenant in tenants:  # RLS: each tenant is read in its own scoped transaction
+        async with database.tenant_transaction(tenant["id"], admin.principal_id) as conn:
+            rows = await service.credentials_needing_attention(conn, within_days)
+        items.extend(CredentialAttentionItem.model_validate(r) for r in rows)
+    return items

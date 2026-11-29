@@ -10,9 +10,11 @@ from psycopg.types.json import Jsonb
 from app.core.database import Connection
 from app.core.errors import ApiError, precondition_failed
 from app.core.pagination import decode_cursor, encode_cursor
+from app.core.secrets import SecretReference, SecretReferenceError
 from app.domains.federation.models import (
     IDP_TRANSITIONS,
     MEMBERSHIP_TRANSITIONS,
+    AppOwnership,
     IdentityProviderCreate,
     IdentityProviderStatusChange,
     IdentityProviderUpdate,
@@ -33,6 +35,11 @@ IDP_AUDIT_FIELDS = (
     "entra_tenant_id",
     "issuer",
     "status",
+    "app_ownership",
+    "entra_client_id",
+    "client_auth_method",
+    "client_secret_reference",
+    "certificate_thumbprint",
     "assurance_context_map",
     "allowed_claims",
     "version",
@@ -51,8 +58,10 @@ MEMBERSHIP_AUDIT_FIELDS = (
 
 _IDP_SELECT = sql.SQL(
     "SELECT p.id, p.tenant_id, p.provider_type, p.provider_name, p.entra_tenant_id, p.issuer, "
-    "p.authority_url, p.status, p.assurance_context_map, p.allowed_claims, p.created_at, "
-    "p.updated_at, p.version, "
+    "p.authority_url, p.status, p.app_ownership, p.entra_client_id, p.client_auth_method, "
+    "p.client_secret_reference, p.certificate_thumbprint, p.credential_status, "
+    "p.credential_expires_at, p.credential_checked_at, p.credential_check_code, "
+    "p.assurance_context_map, p.allowed_claims, p.created_at, p.updated_at, p.version, "
     "(SELECT count(*) FROM central_iam.external_identities e "
     " WHERE e.identity_provider_id = p.id)::int AS linked_identities "
     "FROM central_iam.identity_providers p"
@@ -65,6 +74,16 @@ def _directory_taken() -> ApiError:
         "DIRECTORY_ALREADY_REGISTERED",
         "This Entra directory is already configured for a tenant (one directory per tenant).",
     )
+
+
+def _secret_reference(value: str | None, *, allow_env: bool) -> str | None:
+    """Validate a secret reference (never a value) and return its canonical form."""
+    if value is None:
+        return None
+    try:
+        return str(SecretReference.parse(value, allow_env=allow_env))
+    except SecretReferenceError as exc:
+        raise ApiError(422, "INVALID_SECRET_REFERENCE", str(exc)) from None
 
 
 async def get_idp(conn: Connection, idp_id: UUID, *, for_update: bool = False) -> Row | None:
@@ -83,21 +102,32 @@ async def list_idps(conn: Connection) -> list[Row]:
     return await (await conn.execute(query)).fetchall()
 
 
-async def create_idp(conn: Connection, tenant_id: UUID, data: IdentityProviderCreate) -> Row:
+async def create_idp(
+    conn: Connection, tenant_id: UUID, data: IdentityProviderCreate, *, allow_env_references: bool
+) -> Row:
     """Configure an Entra directory in PENDING. Issuer and authority are derived."""
     issuer = entra_issuer(data.entra_tenant_id)
+    reference = _secret_reference(data.client_secret_reference, allow_env=allow_env_references)
+    customer = data.app_ownership is AppOwnership.CUSTOMER_APP
     try:
         cur = await conn.execute(
             "INSERT INTO central_iam.identity_providers "
             "(tenant_id, provider_name, entra_tenant_id, issuer, authority_url, status, "
-            " assurance_context_map, allowed_claims) "
-            "VALUES (%s, %s, %s, %s, %s, 'PENDING', %s, %s) RETURNING id",
+            " app_ownership, entra_client_id, client_auth_method, client_secret_reference, "
+            " certificate_thumbprint, credential_status, assurance_context_map, allowed_claims) "
+            "VALUES (%s, %s, %s, %s, %s, 'PENDING', %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
             (
                 tenant_id,
                 data.provider_name,
                 data.entra_tenant_id,
                 issuer,
                 issuer,
+                data.app_ownership.value,
+                data.entra_client_id,
+                data.client_auth_method.value if data.client_auth_method else None,
+                reference,
+                data.certificate_thumbprint,
+                "UNKNOWN" if customer else None,
                 Jsonb({k: v.value for k, v in data.assurance_context_map.items()}),
                 Jsonb(list(data.allowed_claims)),
             ),
@@ -111,25 +141,19 @@ async def create_idp(conn: Connection, tenant_id: UUID, data: IdentityProviderCr
     return row
 
 
-async def update_idp(
-    conn: Connection, idp_id: UUID, expected_version: int, data: IdentityProviderUpdate
-) -> tuple[Row, Row]:
-    """Change name, directory, assurance mapping or allowed claims. Returns (before, after)."""
-    before = await get_idp(conn, idp_id, for_update=True)
-    if before is None:
-        raise ApiError(404, "IDENTITY_PROVIDER_NOT_FOUND", "The identity provider was not found.")
-    if before["version"] != expected_version:
-        raise precondition_failed()
-    if before["status"] == IdpStatus.RETIRED:
-        raise ApiError(
-            409, "IDENTITY_PROVIDER_RETIRED", "A retired identity provider is read-only."
-        )
-
+def _idp_update_assignments(
+    before: Row, data: IdentityProviderUpdate, *, allow_env_references: bool
+) -> tuple[list[sql.Composable], list[Any]]:
+    """SET clauses for an IdP update, enforcing the per-field rules."""
     sets: list[sql.Composable] = []
     params: list[Any] = []
+
+    def assign(clause: str, *values: Any) -> None:
+        sets.append(sql.SQL(clause))
+        params.extend(values)
+
     if data.provider_name is not None:
-        sets.append(sql.SQL("provider_name = %s"))
-        params.append(data.provider_name)
+        assign("provider_name = %s", data.provider_name)
     if data.entra_tenant_id is not None and data.entra_tenant_id != before["entra_tenant_id"]:
         if before["linked_identities"]:
             raise ApiError(
@@ -139,14 +163,67 @@ async def update_idp(
                 "new identity provider for the new directory and retire this one.",
             )
         issuer = entra_issuer(data.entra_tenant_id)
-        sets.append(sql.SQL("entra_tenant_id = %s, issuer = %s, authority_url = %s"))
-        params.extend([data.entra_tenant_id, issuer, issuer])
+        assign(
+            "entra_tenant_id = %s, issuer = %s, authority_url = %s",
+            data.entra_tenant_id,
+            issuer,
+            issuer,
+        )
+    customer_changes = {
+        "entra_client_id": data.entra_client_id,
+        "client_secret_reference": _secret_reference(
+            data.client_secret_reference, allow_env=allow_env_references
+        ),
+        "certificate_thumbprint": data.certificate_thumbprint,
+    }
+    changed = {k: v for k, v in customer_changes.items() if v is not None and v != before[k]}
+    if changed:
+        if before["app_ownership"] != "CUSTOMER_APP":
+            raise ApiError(
+                422,
+                "NOT_A_CUSTOMER_APP",
+                "Client credentials apply only to customer-app identity providers.",
+            )
+        if "certificate_thumbprint" in changed and before["client_auth_method"] != "CERTIFICATE":
+            raise ApiError(
+                422, "NOT_A_CERTIFICATE_APP", "This app authenticates with a client secret."
+            )
+        for column, value in changed.items():
+            assign(f"{column} = %s", value)
+        # A new app or credential location: what was observed no longer applies.
+        assign(
+            "credential_status = 'UNKNOWN', credential_expires_at = NULL, "
+            "credential_checked_at = NULL, credential_check_code = NULL"
+        )
     if data.assurance_context_map is not None:
-        sets.append(sql.SQL("assurance_context_map = %s"))
-        params.append(Jsonb({k: v.value for k, v in data.assurance_context_map.items()}))
+        assign(
+            "assurance_context_map = %s",
+            Jsonb({k: v.value for k, v in data.assurance_context_map.items()}),
+        )
     if data.allowed_claims is not None:
-        sets.append(sql.SQL("allowed_claims = %s"))
-        params.append(Jsonb(list(data.allowed_claims)))
+        assign("allowed_claims = %s", Jsonb(list(data.allowed_claims)))
+    return sets, params
+
+
+async def update_idp(
+    conn: Connection,
+    idp_id: UUID,
+    expected_version: int,
+    data: IdentityProviderUpdate,
+    *,
+    allow_env_references: bool,
+) -> tuple[Row, Row]:
+    """Change name, directory, customer-app details, assurance mapping or claims."""
+    before = await get_idp(conn, idp_id, for_update=True)
+    if before is None:
+        raise ApiError(404, "IDENTITY_PROVIDER_NOT_FOUND", "The identity provider was not found.")
+    if before["version"] != expected_version:
+        raise precondition_failed()
+    if before["status"] == IdpStatus.RETIRED:
+        raise ApiError(
+            409, "IDENTITY_PROVIDER_RETIRED", "A retired identity provider is read-only."
+        )
+    sets, params = _idp_update_assignments(before, data, allow_env_references=allow_env_references)
     if sets:
         try:
             await conn.execute(
@@ -181,6 +258,17 @@ async def change_idp_status(
             409,
             "INVALID_IDENTITY_PROVIDER_TRANSITION",
             f"An identity provider cannot move from {current.value} to {change.status.value}.",
+        )
+    if (
+        change.status is IdpStatus.ACTIVE
+        and before["app_ownership"] == "CUSTOMER_APP"
+        and before["credential_status"] in {"EXPIRED", "INVALID"}
+    ):
+        raise ApiError(
+            409,
+            "IDENTITY_PROVIDER_CREDENTIAL_UNUSABLE",
+            f"The customer app's credential was last observed as {before['credential_status']}. "
+            "Update the secret in Vault (or the reference) before activating.",
         )
     leaving_active = current is IdpStatus.ACTIVE
     if leaving_active and tenant["is_platform_tenant"]:
@@ -232,6 +320,25 @@ async def change_idp_status(
     after = await get_idp(conn, idp_id)
     assert after is not None  # noqa: S101 - row was locked above
     return before, after, counts
+
+
+async def credentials_needing_attention(conn: Connection, within_days: int) -> list[Row]:
+    """Customer-app IdPs in the tenant in context whose credential is not known to be
+    healthy, or whose observed expiry falls within ``within_days``."""
+    return await (
+        await conn.execute(
+            "SELECT p.tenant_id, t.tenant_key, p.id AS identity_provider_id, p.provider_name, "
+            "       p.status AS identity_provider_status, p.credential_status, "
+            "       p.credential_expires_at, p.credential_checked_at, p.credential_check_code "
+            "  FROM central_iam.identity_providers p "
+            "  JOIN central_iam.tenants t ON t.id = p.tenant_id "
+            " WHERE p.app_ownership = 'CUSTOMER_APP' AND p.status <> 'RETIRED' "
+            "   AND (p.credential_status <> 'OK' "
+            "        OR p.credential_expires_at <= now() + make_interval(days => %s)) "
+            " ORDER BY p.credential_expires_at NULLS FIRST",
+            (within_days,),
+        )
+    ).fetchall()
 
 
 # ---------------------------------------------------------------- memberships

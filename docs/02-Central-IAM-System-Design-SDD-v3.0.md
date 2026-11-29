@@ -349,6 +349,7 @@ Integration model:
 - One platform-owned multi-tenant Entra application registration, consented by each customer directory.
 - Central IAM always uses the tenant-specific authority `https://login.microsoftonline.com/{tid}/v2.0` from the IdP record. `common` and `organizations` are never used.
 - Central IAM authenticates to Entra with a certificate-based client assertion signed through Vault, and sends PKCE S256, `state` and `nonce` upstream.
+- **Customer-owned app registrations (ADR-036).** A tenant may instead sign in through its own Entra app with a client secret. The secret and its `expires_at` live in Vault; Central IAM stores only the reference. It re-reads Vault on `invalid_client` and runs a daily health check that alerts before expiry.
 - Upstream metadata and JWKS are fetched only from the configured authority through the egress allowlist, cached with bounded refresh. An unknown `kid` triggers one refresh.
 
 Central IAM validates at minimum:

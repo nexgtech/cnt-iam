@@ -57,6 +57,7 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 | ADR-033 | Explicitly deferred protocol hardening (DPoP, PAR, JAR, `offline_access`, user consent) | Accepted |
 | ADR-034 | Single delivery roadmap (Blueprint) and single ADR register (this document) | Accepted |
 | ADR-035 | Local-only development signer for admin tokens until the token service exists (Sprint 1–2) | Accepted |
+| ADR-036 | Customer-owned Entra app registrations with a client secret held in Vault; Central IAM observes expiry and health | Accepted |
 
 ---
 
@@ -317,6 +318,34 @@ The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's deliv
 - JWT library: PyJWT (`pyjwt[crypto]`), **provisional** until the Sprint 1 library review (ADR register §3). Validation is limited to a small, tested wrapper (`app/security/tokens.py`), so replacing the library is contained.
 
 **Consequences.** Sprint 3 replaces the CLI with the token service and Vault keys, and no admin API code changes. The `dev-local:` rule must stay until the CLI is removed.
+
+### ADR-036 — Customer-owned Entra app registrations and client secrets
+
+**Context.** A client team provided its own Entra app registration (client ID and client secret) instead of consenting to the platform's multi-tenant app (ADR-018), and certificate authentication is not available to them. The client rotates the secret on its own schedule (for example every 30 days, but it varies per client), and an administrator writes the new value into Vault. Central IAM is not told when that happens. An expired or wrong secret would stop every user of that tenant from signing in.
+
+**Decision.**
+- Each identity provider has `app_ownership`:
+  - `PLATFORM_APP`: the platform multi-tenant app, ADR-018, unchanged.
+  - `CUSTOMER_APP`: a registration in the customer's directory. It carries the customer's `entra_client_id`, its `client_auth_method` (`CLIENT_SECRET`, or `CERTIFICATE` where a customer allows it) and a `client_secret_reference`.
+- **Vault is the source of truth for both the secret and its expiry.** The reference is `vault:<path>`. That Vault secret has two fields, which the administrator maintains together on every rotation: `client_secret` and `expires_at` (ISO-8601).
+- **Central IAM never stores, logs or returns the secret value.** The admin API accepts only a reference. Its format is strict, so a pasted raw secret is rejected and never echoed back. `env:<VAR>` references are allowed only with `ENVIRONMENT=local`.
+- **Central IAM observes the credential rather than being told** (built with the Vault client in Sprint 2):
+  1. It caches the secret value for at most 5 minutes. If Entra rejects the secret (`invalid_client`, AADSTS7000215/7000222), it re-reads Vault once and retries, so an in-place rotation is picked up automatically.
+  2. A daily health check per `CUSTOMER_APP` IdP reads `expires_at` from Vault and authenticates to Entra with the app's own credentials (client-credentials request, no user). It records `credential_status` (`UNKNOWN`, `OK`, `EXPIRING` within 30 days, `EXPIRED`, `INVALID`, `ERROR`), `credential_expires_at`, `credential_checked_at` and a non-secret `credential_check_code`.
+  3. Alerts fire at 30, 14, 7 and 1 days before expiry and immediately on `INVALID`, `EXPIRED` or `ERROR`. `GET /iam/api/v1/admin/identity-provider-credentials/attention` lists every IdP needing action across tenants.
+- An IdP whose credential was last observed as `EXPIRED` or `INVALID` cannot be activated. Changing the client ID or the reference resets the observed state to `UNKNOWN`.
+- **Recommended rotation procedure (client team and administrator):**
+  1. Create a new secret on the Entra app registration.
+  2. Write it to Vault with its `expires_at`, overwriting the previous value.
+  3. Wait at least 10 minutes, the cache lifetime plus margin.
+  4. Delete the old secret in Entra.
+
+  This needs no change in Central IAM and causes no downtime.
+
+**Consequences.**
+- Rotation scheduling stays with each client; Central IAM enforces no interval.
+- Nothing can prevent an outage if nobody rotates an expiring secret, but Central IAM warns from 30 days out and names the tenant.
+- Migration `011` adds the columns. The Vault client, cache, retry, health-check job and alerts are Sprint 2 deliverables.
 
 ---
 

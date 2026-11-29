@@ -76,6 +76,38 @@ iam_api/scripts/bootstrap.sh \
 
 Where to find the IDs: Entra admin center → **Overview** gives the directory (tenant) ID; **Users** → *you* gives your **Object ID**.
 
+## Customer-owned Entra apps and client secrets (ADR-036)
+
+When a client provides its own Entra app registration (client ID + client secret), configure the tenant's identity provider as a customer app. Central IAM stores **only a Vault reference**, never the secret:
+
+```json
+POST /iam/api/v1/admin/tenants/{tenant_id}/identity-providers
+{
+  "provider_name": "Acme Entra",
+  "entra_tenant_id": "<client's directory ID>",
+  "app_ownership": "CUSTOMER_APP",
+  "entra_client_id": "<client's application (client) ID>",
+  "client_auth_method": "CLIENT_SECRET",
+  "client_secret_reference": "vault:kv/central-iam/tenants/acme/entra"
+}
+```
+
+**The Vault secret at that path has two fields, always updated together:**
+
+```json
+{ "client_secret": "<value from Entra>", "expires_at": "2027-03-01T00:00:00Z" }
+```
+
+**Rotation runbook (administrator):**
+1. In the client's Entra app registration, create a **new** secret. Keep the old one for now.
+2. In Vault, overwrite `client_secret` and `expires_at` at the same path.
+3. Wait at least 10 minutes, so Central IAM's cache refreshes.
+4. Delete the **old** secret in Entra.
+
+No change in Central IAM is needed and there is no downtime. From Sprint 2, Central IAM reads the expiry from Vault, health-checks the credential daily against Entra and alerts before it expires. `GET /iam/api/v1/admin/identity-provider-credentials/attention` lists every tenant whose credential needs action.
+
+Locally (no Vault yet), `client_secret_reference` may be `env:SOME_VARIABLE`, with the value in your `.env`. That form is refused outside local.
+
 ## Admin API (local)
 
 Admin endpoints live under `/iam/api/v1/admin`. Each one needs a Central IAM access token for the admin audience, MFA-level assurance, and an active platform-admin assignment, which is re-checked against the database on every request (ADR-029). Until the token service exists, use the **local-only dev signer** (ADR-035):

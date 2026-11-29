@@ -1622,7 +1622,7 @@ and error-budget policy.
 
 | Decision | Resolution |
 |---|---|
-| Entra tenant onboarding | One platform multi-tenant Entra app, consented per customer directory; tenant-specific authority; certificate credential (ADR-018) |
+| Entra tenant onboarding | Default: one platform multi-tenant Entra app, consented per customer directory, tenant-specific authority, certificate credential (ADR-018). Alternative per tenant: the customer's own app registration with a client secret held in Vault, whose expiry and health Central IAM monitors (ADR-036) |
 | Guest users | Supported only where tenant policy `allow_guest_users=true`; default off (ADR-019) |
 | JIT principal creation | Off by default; `JIT_APP_ROLE` mode gated by Entra app-role assignment (ADR-020) |
 | Membership assignment | `PREPROVISIONED` by Entra `oid` (default) or `JIT_APP_ROLE`; optional per-application assignment (ADR-020, ADR-030) |

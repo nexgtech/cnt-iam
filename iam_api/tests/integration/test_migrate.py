@@ -69,13 +69,13 @@ def test_new_forward_script_is_applied(
     empty_db: psycopg.Connection[Any], scripts_dir: Path
 ) -> None:
     apply_migrations(empty_db, scripts_dir)
-    (scripts_dir / "011_example_forward.sql").write_text(
+    (scripts_dir / "900_example_forward.sql").write_text(
         "BEGIN;\nSET LOCAL ROLE central_iam_owner;\n"
         "CREATE TABLE central_iam.example_forward (id int PRIMARY KEY);\nCOMMIT;\n"
     )
     result = apply_migrations(empty_db, scripts_dir)
-    assert result.applied == ["011_example_forward.sql"]
-    assert "011_example_forward.sql" in history(empty_db)
+    assert result.applied == ["900_example_forward.sql"]
+    assert "900_example_forward.sql" in history(empty_db)
 
 
 def test_edited_applied_script_is_refused(
@@ -100,10 +100,10 @@ def test_missing_applied_script_is_refused(
 def test_out_of_order_script_is_refused(
     empty_db: psycopg.Connection[Any], scripts_dir: Path
 ) -> None:
-    (scripts_dir / "012_applied_first.sql").write_text("SELECT 1;\n")
+    (scripts_dir / "911_applied_first.sql").write_text("SELECT 1;\n")
     apply_migrations(empty_db, scripts_dir)
-    (scripts_dir / "011_late_addition.sql").write_text("SELECT 1;\n")
-    with pytest.raises(MigrationError, match="numbered below already-applied 012_applied_first"):
+    (scripts_dir / "910_late_addition.sql").write_text("SELECT 1;\n")
+    with pytest.raises(MigrationError, match="numbered below already-applied 911_applied_first"):
         apply_migrations(empty_db, scripts_dir)
 
 
@@ -129,10 +129,10 @@ def test_history_is_append_only(empty_db: psycopg.Connection[Any]) -> None:
 
 def test_failed_script_stops_the_run(empty_db: psycopg.Connection[Any], scripts_dir: Path) -> None:
     apply_migrations(empty_db, scripts_dir)
-    (scripts_dir / "011_broken.sql").write_text("BEGIN;\nSELECT no_such_function();\nCOMMIT;\n")
-    (scripts_dir / "012_after.sql").write_text("SELECT 1;\n")
+    (scripts_dir / "901_broken.sql").write_text("BEGIN;\nSELECT no_such_function();\nCOMMIT;\n")
+    (scripts_dir / "902_after.sql").write_text("SELECT 1;\n")
     with pytest.raises(psycopg.errors.UndefinedFunction):
         apply_migrations(empty_db, scripts_dir)
     recorded = history(empty_db)
-    assert "011_broken.sql" not in recorded
-    assert "012_after.sql" not in recorded
+    assert "901_broken.sql" not in recorded
+    assert "902_after.sql" not in recorded

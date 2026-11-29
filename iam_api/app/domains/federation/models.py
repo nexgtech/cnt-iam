@@ -61,12 +61,49 @@ def _check_tid(value: UUID) -> UUID:
     return value
 
 
+class AppOwnership(StrEnum):
+    """Whose Entra app registration Central IAM signs in with (ADR-018, ADR-036)."""
+
+    PLATFORM_APP = "PLATFORM_APP"  # the platform's multi-tenant app, consented per directory
+    CUSTOMER_APP = "CUSTOMER_APP"  # a registration in the customer's own directory
+
+
+class ClientAuthMethod(StrEnum):
+    CLIENT_SECRET = "CLIENT_SECRET"  # noqa: S105 - an enum label, not a secret
+    CERTIFICATE = "CERTIFICATE"
+
+
+class CredentialStatus(StrEnum):
+    """What Central IAM last observed about a customer app's credential (ADR-036)."""
+
+    UNKNOWN = "UNKNOWN"  # not checked yet
+    OK = "OK"
+    EXPIRING = "EXPIRING"  # valid, but expires within 30 days
+    EXPIRED = "EXPIRED"
+    INVALID = "INVALID"  # Entra rejected it (wrong, deleted or revoked secret)
+    ERROR = "ERROR"  # the check itself failed (Vault or Entra unreachable)
+
+
+Thumbprint = Annotated[str, StringConstraints(to_upper=True, pattern=r"^[A-Fa-f0-9]{40}$")]
+SecretRef = Annotated[str, StringConstraints(min_length=6, max_length=300)]
+
+
 class IdentityProviderCreate(BaseModel):
-    """Configure an Entra ID directory for a tenant. It starts in ``PENDING``."""
+    """Configure an Entra ID directory for a tenant. It starts in ``PENDING``.
+
+    For ``CUSTOMER_APP`` supply the customer's app (client) ID and a Vault
+    reference to the secret, ``vault:<path>``, whose fields are ``client_secret``
+    and ``expires_at``. Never the secret itself.
+    """
 
     model_config = _STRICT
     provider_name: Annotated[str, StringConstraints(min_length=1, max_length=255)]
     entra_tenant_id: UUID
+    app_ownership: AppOwnership = AppOwnership.PLATFORM_APP
+    entra_client_id: UUID | None = None
+    client_auth_method: ClientAuthMethod | None = None
+    client_secret_reference: SecretRef | None = None
+    certificate_thumbprint: Thumbprint | None = None
     assurance_context_map: dict[ContextId, AssuranceTarget] = Field(default_factory=dict)
     allowed_claims: list[ClaimName] = Field(default_factory=list, max_length=50)
 
@@ -75,6 +112,28 @@ class IdentityProviderCreate(BaseModel):
     def _valid_tid(cls, value: UUID) -> UUID:
         return _check_tid(value)
 
+    @model_validator(mode="after")
+    def _ownership_fields(self) -> Self:
+        customer_fields = (
+            self.entra_client_id,
+            self.client_auth_method,
+            self.client_secret_reference,
+        )
+        if self.app_ownership is AppOwnership.CUSTOMER_APP:
+            if any(field is None for field in customer_fields):
+                raise ValueError(
+                    "CUSTOMER_APP requires entra_client_id, client_auth_method and "
+                    "client_secret_reference"
+                )
+            certificate = self.client_auth_method is ClientAuthMethod.CERTIFICATE
+            if certificate != (self.certificate_thumbprint is not None):
+                raise ValueError(
+                    "certificate_thumbprint is required for, and only for, CERTIFICATE"
+                )
+        elif any(field is not None for field in (*customer_fields, self.certificate_thumbprint)):
+            raise ValueError("client credentials apply only to CUSTOMER_APP")
+        return self
+
 
 class IdentityProviderUpdate(BaseModel):
     """Change an IdP. ``entra_tenant_id`` may change only while no identities are linked."""
@@ -82,6 +141,10 @@ class IdentityProviderUpdate(BaseModel):
     model_config = _STRICT
     provider_name: Annotated[str, StringConstraints(min_length=1, max_length=255)] | None = None
     entra_tenant_id: UUID | None = None
+    # CUSTOMER_APP only: e.g. after the client re-registers or moves the Vault path.
+    entra_client_id: UUID | None = None
+    client_secret_reference: SecretRef | None = None
+    certificate_thumbprint: Thumbprint | None = None
     assurance_context_map: dict[ContextId, AssuranceTarget] | None = None
     allowed_claims: Annotated[list[ClaimName], Field(max_length=50)] | None = None
 
@@ -122,6 +185,15 @@ class IdentityProvider(BaseModel):
     issuer: str
     authority_url: str
     status: IdpStatus
+    app_ownership: AppOwnership
+    entra_client_id: UUID | None
+    client_auth_method: ClientAuthMethod | None
+    client_secret_reference: str | None
+    certificate_thumbprint: str | None
+    credential_status: CredentialStatus | None
+    credential_expires_at: datetime | None
+    credential_checked_at: datetime | None
+    credential_check_code: str | None
     assurance_context_map: dict[str, str]
     allowed_claims: list[str]
     linked_identities: int
@@ -268,3 +340,17 @@ class MembershipStatusResult(BaseModel):
 class MembershipBulkResult(BaseModel):
     created: int
     items: list[Membership]
+
+
+class CredentialAttentionItem(BaseModel):
+    """A customer-app identity provider whose credential needs attention."""
+
+    tenant_id: UUID
+    tenant_key: str
+    identity_provider_id: UUID
+    provider_name: str
+    identity_provider_status: IdpStatus
+    credential_status: CredentialStatus
+    credential_expires_at: datetime | None
+    credential_checked_at: datetime | None
+    credential_check_code: str | None

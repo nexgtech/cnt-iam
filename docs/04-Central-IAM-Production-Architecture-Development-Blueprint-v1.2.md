@@ -1361,6 +1361,8 @@ Deliverables:
 - Assurance mapping and step-up (ADR-022).
 - SSO session creation, cookie rotation and reuse rules (ADR-016).
 - Admin token session check: the admin authorizer verifies the token's `sid` against an active SSO session, so signing out ends admin access immediately rather than at token expiry.
+- Vault client (KV read through workload identity; local Vault dev container) and secret resolution for customer-app IdPs (ADR-036): at most a 5-minute cache, and one Vault re-read on Entra `invalid_client`.
+- Credential health-check job (daily, per `CUSTOMER_APP` IdP): reads `expires_at` from Vault, test-authenticates to Entra with client credentials, records the observed status, and alerts at 30/14/7/1 days and on any failure.
 - Rate limiting (Redis) on public protocol endpoints (`/authorize`, callback, `/token`, `/introspect`) and on the admin API, per client and per source IP.
 - **Verification gate:** Entra claim behaviour confirmed and recorded in SDD §5.2.
 
