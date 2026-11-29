@@ -1,21 +1,25 @@
 import { useEffect, useRef, useState } from "react";
 import { initials, type User } from "../user.ts";
 
-export type Page = "home" | "profile";
+export type Page = "dashboard" | "home" | "profile";
+export type Theme = "light" | "dark";
 
 interface NavBarProps {
   user: User;
   page: Page;
   onNavigate: (page: Page) => void;
   onLogout: () => void;
+  theme: Theme;
+  onToggleTheme: () => void;
 }
 
 const TABS: { id: Page; label: string }[] = [
+  { id: "dashboard", label: "Dashboard" },
   { id: "home", label: "Home" },
   { id: "profile", label: "Profile" },
 ];
 
-export function NavBar({ user, page, onNavigate, onLogout }: NavBarProps) {
+export function NavBar({ user, page, onNavigate, onLogout, theme, onToggleTheme }: NavBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -52,6 +56,15 @@ export function NavBar({ user, page, onNavigate, onLogout }: NavBarProps) {
           </button>
         ))}
       </nav>
+      <button
+        type="button"
+        className="theme-toggle"
+        onClick={onToggleTheme}
+        aria-label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
+        title={theme === "dark" ? "Light theme" : "Dark theme"}
+      >
+        {theme === "dark" ? "☀" : "☾"}
+      </button>
       <div className="user-menu" ref={menuRef}>
         <button
           type="button"
