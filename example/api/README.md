@@ -1,6 +1,6 @@
 # Platform Insights API
 
-A small FastAPI service that serves the Central IAM platform metrics behind the Platform Insights UI (`example/ui`). The data is **static sample data** in `insight_api/data/platform-metrics.json`, the same file the UI uses. There is no database and **no authentication yet**.
+A small FastAPI service that serves the Central IAM platform metrics behind the Platform Insights UI (`example/ui`). The data is **static sample data** in `insight_api/data/platform-metrics.json`; this is the only copy, and the UI reads it through this API. There is no database and **no authentication yet**.
 
 ```sh
 cd example/api
@@ -37,7 +37,7 @@ Environment variables, all optional:
 | Variable | Default | Purpose |
 |---|---|---|
 | `INSIGHT_DATA_FILE` | bundled sample file | Metrics JSON to serve. Validated at startup; a malformed file stops the app. |
-| `INSIGHT_CORS_ORIGINS` | `["http://localhost:3000","http://localhost:4173"]` | Browser origins allowed to call the API (the UI's dev and preview servers). GET only, no credentials. |
+| `INSIGHT_CORS_ORIGINS` | `["http://localhost:3000","http://localhost:4173"]` | Browser origins allowed to call the API directly. The UI normally goes through its Vite proxy (same origin), so this only matters if the browser calls the API's own URL. GET only, no credentials. |
 | `INSIGHT_ENABLE_DOCS` | `true` | Serve `/insight-api/docs` and `/insight-api/openapi.json`. |
 
 ## Development
@@ -62,6 +62,5 @@ The tests check that the API's figures match what the UI shows for the same filt
 
 ## Next steps
 
-- Connect the UI: replace its static JSON import with calls to `/v1/metrics/summary` and `/v1/metrics/daily`.
 - Protect the API with Central IAM access tokens (RS256 `at+jwt`, audience check) when the token service exists.
 - Replace the JSON file with real metrics from Central IAM's auth and audit events.

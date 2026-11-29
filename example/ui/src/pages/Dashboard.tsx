@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { BarList } from "../dashboard/BarList.tsx";
 import { ChartCard } from "../dashboard/ChartCard.tsx";
 import { formatCount, formatDate, formatFull, formatMs, formatPercent } from "../dashboard/format.ts";
@@ -6,7 +6,8 @@ import { LineChart, type Series } from "../dashboard/LineChart.tsx";
 import { SegmentedBar } from "../dashboard/SegmentedBar.tsx";
 import { StatTile, type Delta } from "../dashboard/StatTile.tsx";
 import { StatusBadge } from "../dashboard/Status.tsx";
-import { bucket, buildDashboard, GRANT_TYPES, METRICS, RANGES, type Filter } from "../data/metrics.ts";
+import { API_BASE, bucket, GRANT_TYPES, RANGES, type ApiError, type DashboardData, type Filter } from "../data/metrics.ts";
+import { useDashboard } from "../data/useDashboard.ts";
 
 const SERIES_COLORS = ["--series-1", "--series-2", "--series-3"];
 
@@ -27,20 +28,11 @@ function points(current: number, previous: number, upIsGood = true): Delta {
 
 export function Dashboard() {
   const [filter, setFilter] = useState<Filter>({ days: 30, tenant: "all" });
-  const data = useMemo(() => buildDashboard(filter), [filter]);
-  const { current: cur, previous: prev, days } = data;
-  const period = `prior ${filter.days}d`;
-  const dates = days.map((d) => d.date);
-  const tenantName = filter.tenant === "all" ? "All tenants" : METRICS.tenants.find((t) => t.id === filter.tenant)?.name ?? filter.tenant;
-
-  const tokenSeries: Series[] = GRANT_TYPES.map((g, i) => ({
-    id: g.id,
-    label: g.label,
-    color: SERIES_COLORS[i] ?? "--series-1",
-    values: days.map((d) => d.tokens[g.id]),
-  }));
-  const signInSeries: Series[] = [{ id: "signins", label: "Sign-ins", color: "--series-1", values: days.map((d) => d.signIns) }];
-  const attention = METRICS.credentials.filter((c) => c.status !== "good" && (filter.tenant === "all" || c.tenant === filter.tenant));
+  const [reloadToken, setReloadToken] = useState(0);
+  const { data, error, loading } = useDashboard(filter, reloadToken);
+  const reload = () => setReloadToken((t) => t + 1);
+  const tenants = data?.tenants ?? [];
+  const tenantName = (id: string): string => (id === "all" ? "All tenants" : tenants.find((t) => t.id === id)?.name ?? id);
 
   return (
     <div className="dashboard">
@@ -48,7 +40,13 @@ export function Dashboard() {
         <div>
           <h1>Platform overview</h1>
           <p className="muted">
-            {tenantName} · {formatDate(data.from, true)} – {formatDate(data.to, true)}
+            {data ? (
+              <>
+                {tenantName(data.filter.tenant)} · {formatDate(data.summary.period.from, true)} – {formatDate(data.summary.period.to, true)}
+              </>
+            ) : (
+              "Central IAM platform metrics"
+            )}
             <span className="sample-badge">Sample data</span>
           </p>
         </div>
@@ -75,13 +73,64 @@ export function Dashboard() {
           <span className="muted">Tenant</span>
           <select value={filter.tenant} onChange={(e) => setFilter((f) => ({ ...f, tenant: e.target.value }))}>
             <option value="all">All tenants</option>
-            {METRICS.tenants.map((t) => (
+            {tenants.map((t) => (
               <option key={t.id} value={t.id}>{t.name}</option>
             ))}
           </select>
         </label>
+        <div className="refresh">
+          {data && <span className="muted small">Updated {data.fetchedAt.toLocaleTimeString()}</span>}
+          <button type="button" className="secondary small-button" onClick={reload} disabled={loading} aria-label="Refresh data">
+            <span aria-hidden="true" className={loading ? "spin" : ""}>↻</span> {loading ? "Loading" : "Refresh"}
+          </button>
+        </div>
       </div>
 
+      {error && <ErrorNotice error={error} hasData={data !== null} onRetry={reload} />}
+      {data ? (
+        <DashboardBody data={data} busy={loading} tenantName={tenantName} />
+      ) : (
+        !error && (
+          <section className="card loading-card" aria-busy="true">
+            <p className="muted">Loading platform metrics…</p>
+          </section>
+        )
+      )}
+    </div>
+  );
+}
+
+function ErrorNotice({ error, hasData, onRetry }: { error: ApiError; hasData: boolean; onRetry: () => void }) {
+  return (
+    <div className={hasData ? "notice warning" : "card notice-card"} role="alert">
+      <div>
+        <strong>{hasData ? "Couldn't refresh. Showing the last data loaded." : "Couldn't load platform metrics."}</strong>
+        <p className="muted small">{error.userMessage}</p>
+      </div>
+      <button type="button" onClick={onRetry}>Try again</button>
+    </div>
+  );
+}
+
+function DashboardBody({ data, busy, tenantName }: { data: DashboardData; busy: boolean; tenantName: (id: string) => string }) {
+  const { filter, summary, daily } = data;
+  const { current: cur, previous: prev } = summary;
+  const days = daily.points;
+  const period = `prior ${filter.days}d`;
+  const dates = days.map((d) => d.date);
+  const tenantLabel = tenantName(filter.tenant);
+
+  const tokenSeries: Series[] = GRANT_TYPES.map((g, i) => ({
+    id: g.id,
+    label: g.label,
+    color: SERIES_COLORS[i] ?? "--series-1",
+    values: days.map((d) => d.tokens[g.id]),
+  }));
+  const signInSeries: Series[] = [{ id: "signins", label: "Sign-ins", color: "--series-1", values: days.map((d) => d.signIns) }];
+  const attention = data.credentials.filter((c) => c.status !== "good");
+
+  return (
+    <div className={busy ? "dashboard-body refreshing" : "dashboard-body"} aria-busy={busy}>
       <div className="stats-grid">
         <StatTile
           hero
@@ -105,7 +154,7 @@ export function Dashboard() {
           subtitle="Successful and failed sign-ins combined"
           table={{ columns: ["Date", "Sign-ins", "Failed", "Success rate"], rows: days.map((d) => [formatDate(d.date, true), formatFull(d.signIns), formatFull(d.failed), formatPercent(d.successRate)]) }}
         >
-          <LineChart dates={dates} series={signInSeries} area ariaLabel={`Sign-ins per day, ${tenantName}`} />
+          <LineChart dates={dates} series={signInSeries} area ariaLabel={`Sign-ins per day, ${tenantLabel}`} />
         </ChartCard>
         <ChartCard
           title="Tokens issued by grant type"
@@ -113,7 +162,7 @@ export function Dashboard() {
           legend={tokenSeries.map((s) => ({ label: s.label, color: s.color, kind: "line" }))}
           table={{ columns: ["Date", ...GRANT_TYPES.map((g) => g.label)], rows: days.map((d) => [formatDate(d.date, true), ...GRANT_TYPES.map((g) => formatFull(d.tokens[g.id]))]) }}
         >
-          <LineChart dates={dates} series={tokenSeries} ariaLabel={`Tokens issued per day by grant type, ${tenantName}`} formatValue={formatCount} />
+          <LineChart dates={dates} series={tokenSeries} ariaLabel={`Tokens issued per day by grant type, ${tenantLabel}`} formatValue={formatCount} />
         </ChartCard>
       </div>
 
@@ -121,17 +170,17 @@ export function Dashboard() {
         <ChartCard
           title="Failed sign-ins by reason"
           subtitle={`${formatFull(cur.failed)} failures`}
-          table={{ columns: ["Reason", "Failures", "Share"], rows: data.failuresByReason.map((f) => [f.label, formatFull(f.value), formatPercent(f.value / Math.max(1, cur.failed))]) }}
+          table={{ columns: ["Reason", "Failures", "Share"], rows: summary.failuresByReason.map((f) => [f.label, formatFull(f.value), formatPercent(f.value / Math.max(1, cur.failed))]) }}
         >
-          <BarList items={data.failuresByReason} unit="failures" ariaLabel="Failed sign-ins by reason" />
+          <BarList items={summary.failuresByReason} unit="failures" ariaLabel="Failed sign-ins by reason" />
         </ChartCard>
         {filter.tenant === "all" ? (
           <ChartCard
             title="Sign-ins by tenant"
-            subtitle={`${METRICS.tenants.length} tenants`}
-            table={{ columns: ["Tenant", "Sign-ins", "Share"], rows: data.signInsByTenant.map((t) => [t.label, formatFull(t.value), formatPercent(t.value / Math.max(1, cur.signIns))]) }}
+            subtitle={`${data.tenants.length} tenants`}
+            table={{ columns: ["Tenant", "Sign-ins", "Share"], rows: summary.signInsByTenant.map((t) => [t.label, formatFull(t.value), formatPercent(t.value / Math.max(1, cur.signIns))]) }}
           >
-            <BarList items={data.signInsByTenant} unit="sign-ins" ariaLabel="Sign-ins by tenant" />
+            <BarList items={summary.signInsByTenant} unit="sign-ins" ariaLabel="Sign-ins by tenant" />
           </ChartCard>
         ) : (
           <ChartCard
@@ -139,19 +188,19 @@ export function Dashboard() {
             subtitle={`Peak ${formatFull(cur.peakActiveUsers)}`}
             table={{ columns: ["Date", "Active users"], rows: days.map((d) => [formatDate(d.date, true), formatFull(d.activeUsers)]) }}
           >
-            <LineChart dates={dates} series={[{ id: "dau", label: "Active users", color: "--series-1", values: days.map((d) => d.activeUsers) }]} height={200} area ariaLabel={`Daily active users, ${tenantName}`} />
+            <LineChart dates={dates} series={[{ id: "dau", label: "Active users", color: "--series-1", values: days.map((d) => d.activeUsers) }]} height={200} area ariaLabel={`Daily active users, ${tenantLabel}`} />
           </ChartCard>
         )}
         <ChartCard
           title="Authentication assurance"
           subtitle="Share of successful sign-ins"
-          table={{ columns: ["Assurance", "Sign-ins", "Share"], rows: [["MFA", formatFull(data.assurance.mfa), formatPercent(cur.mfaShare)], ["Password only", formatFull(data.assurance.password), formatPercent(1 - cur.mfaShare)]] }}
+          table={{ columns: ["Assurance", "Sign-ins", "Share"], rows: [["MFA", formatFull(summary.assurance.mfa), formatPercent(cur.mfaShare)], ["Password only", formatFull(summary.assurance.password), formatPercent(1 - cur.mfaShare)]] }}
         >
           <SegmentedBar
             ariaLabel="Authentication assurance"
             segments={[
-              { id: "mfa", label: "MFA", value: data.assurance.mfa, color: "--series-1" },
-              { id: "pwd", label: "Password only", value: data.assurance.password, color: "--series-2" },
+              { id: "mfa", label: "MFA", value: summary.assurance.mfa, color: "--series-1" },
+              { id: "pwd", label: "Password only", value: summary.assurance.password, color: "--series-2" },
             ]}
           />
           <p className="muted small note">Tenants can require MFA in their tenant policy.</p>
@@ -168,7 +217,7 @@ export function Dashboard() {
               <tr><th scope="col">Service</th><th scope="col">Status</th><th scope="col" className="num">p95</th><th scope="col" className="num">Uptime</th></tr>
             </thead>
             <tbody>
-              {METRICS.services.map((s) => (
+              {data.services.map((s) => (
                 <tr key={s.name}>
                   <th scope="row">{s.name}<span className="muted component">{s.component}</span></th>
                   <td><StatusBadge level={s.status} /></td>
@@ -191,7 +240,7 @@ export function Dashboard() {
                 <li key={c.tenant}>
                   <div>
                     <strong>{c.provider}</strong>
-                    <span className="muted">{METRICS.tenants.find((t) => t.id === c.tenant)?.name} · expires {formatDate(c.expiresAt.slice(0, 10), true)}</span>
+                    <span className="muted">{data.tenants.find((t) => t.id === c.tenant)?.name} · expires {formatDate(c.expiresAt.slice(0, 10), true)}</span>
                   </div>
                   <StatusBadge level={c.status} label={c.label} />
                 </li>
@@ -202,7 +251,9 @@ export function Dashboard() {
         </section>
       </div>
 
-      <p className="muted small footer-note">Static sample data generated {new Date(METRICS.generatedAt).toUTCString()}. Not connected to Central IAM.</p>
+      <p className="muted small footer-note">
+        From the Platform Insights API ({API_BASE}) · sample data generated {new Date(data.health.dataGeneratedAt).toUTCString()}
+      </p>
     </div>
   );
 }

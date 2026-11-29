@@ -1,21 +1,14 @@
-// Platform metrics from the static JSON in this folder. Every view on the
-// dashboard is derived here from one filter (range + tenant), so all numbers agree.
+// Platform metrics from the Platform Insights API (example/api).
+//
+// The browser calls `${API_BASE}/v1/...` on its own origin. In development and
+// `vite preview` the Vite proxy forwards /insight-api to the API (see
+// vite.config.ts), so there is no CORS and no API host in the bundle.
+// A deployment can point VITE_INSIGHT_API_BASE at another path or origin.
 
-import raw from "./platform-metrics.json";
+export const API_BASE = (import.meta.env.VITE_INSIGHT_API_BASE ?? "/insight-api").replace(/\/+$/, "");
 
 export type StatusLevel = "good" | "warning" | "serious" | "critical";
-
-export interface DailyRow {
-  date: string;
-  tenant: string;
-  signInSuccess: number;
-  signInFailed: number;
-  failures: Record<string, number>;
-  tokens: Record<GrantType, number>;
-  activeUsers: number;
-  assurance: { mfa: number; password: number };
-  tokenP95Ms: number;
-}
+export type GrantType = "authorization_code" | "refresh_token" | "client_credentials";
 
 export interface Tenant {
   id: string;
@@ -39,31 +32,68 @@ export interface Credential {
   expiresAt: string;
 }
 
-export interface MetricsFile {
-  generatedAt: string;
-  environment: string;
-  tenants: Tenant[];
-  daily: DailyRow[];
-  services: Service[];
-  credentials: Credential[];
+export interface Totals {
+  signIns: number;
+  success: number;
+  failed: number;
+  successRate: number;
+  peakActiveUsers: number;
+  mfaShare: number;
+  tokens: number;
+  tokenP95Ms: number;
 }
 
-export const METRICS = raw as MetricsFile;
+export interface Period {
+  from: string;
+  to: string;
+}
 
-export type GrantType = "authorization_code" | "refresh_token" | "client_credentials";
+export interface LabelledValue {
+  id: string;
+  label: string;
+  value: number;
+}
+
+export interface Summary {
+  tenant: string;
+  days: number;
+  period: Period;
+  previousPeriod: Period;
+  current: Totals;
+  previous: Totals;
+  failuresByReason: LabelledValue[];
+  signInsByTenant: LabelledValue[];
+  assurance: { mfa: number; password: number };
+}
+
+export interface DayPoint {
+  date: string;
+  signIns: number;
+  failed: number;
+  successRate: number;
+  tokens: Record<GrantType, number>;
+  activeUsers: number;
+  mfaShare: number;
+  tokenP95Ms: number;
+}
+
+export interface DailySeries {
+  tenant: string;
+  days: number;
+  period: Period;
+  points: DayPoint[];
+}
+
+export interface Health {
+  status: "ok";
+  dataGeneratedAt: string;
+}
+
 export const GRANT_TYPES: { id: GrantType; label: string }[] = [
   { id: "refresh_token", label: "Refresh token" },
   { id: "authorization_code", label: "Authorization code" },
   { id: "client_credentials", label: "Client credentials" },
 ];
-
-export const FAILURE_LABELS: Record<string, string> = {
-  invalid_grant: "Invalid or expired code",
-  session_expired: "Session expired",
-  mfa_required: "MFA not completed",
-  access_denied: "Not assigned to app",
-  invalid_client: "Invalid client credential",
-};
 
 export const RANGES = [
   { days: 7, label: "Last 7 days" },
@@ -77,127 +107,70 @@ export interface Filter {
   tenant: string; // "all" or a tenant id
 }
 
-export interface Totals {
-  signIns: number;
-  success: number;
-  failed: number;
-  successRate: number;
-  peakActiveUsers: number;
-  mfaShare: number;
-  tokens: number;
-  tokenP95Ms: number;
-}
-
-export interface DayPoint {
-  date: string;
-  signIns: number;
-  failed: number;
-  tokens: Record<GrantType, number>;
-  activeUsers: number;
-  successRate: number;
-  tokenP95Ms: number;
-  mfaShare: number;
-}
-
+/** Everything one dashboard view needs, fetched together so all numbers agree. */
 export interface DashboardData {
   filter: Filter;
-  from: string;
-  to: string;
-  current: Totals;
-  previous: Totals;
-  days: DayPoint[];
-  failuresByReason: { id: string; label: string; value: number }[];
-  signInsByTenant: { id: string; label: string; value: number }[];
-  assurance: { mfa: number; password: number };
+  tenants: Tenant[];
+  health: Health;
+  summary: Summary;
+  daily: DailySeries;
+  services: Service[];
+  credentials: Credential[];
+  fetchedAt: Date;
 }
 
-const ALL_DATES = [...new Set(METRICS.daily.map((r) => r.date))].sort();
+/** A failed API call. `code` is the API's stable problem code, or a client-side one. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
 
-function byDay(rows: DailyRow[]): DayPoint[] {
-  const map = new Map<string, DailyRow[]>();
-  for (const r of rows) map.set(r.date, [...(map.get(r.date) ?? []), r]);
-  return [...map.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([date, rs]) => {
-      const success = sum(rs, (r) => r.signInSuccess);
-      const failed = sum(rs, (r) => r.signInFailed);
-      const mfa = sum(rs, (r) => r.assurance.mfa);
-      return {
-        date,
-        signIns: success + failed,
-        failed,
-        tokens: {
-          authorization_code: sum(rs, (r) => r.tokens.authorization_code),
-          refresh_token: sum(rs, (r) => r.tokens.refresh_token),
-          client_credentials: sum(rs, (r) => r.tokens.client_credentials),
-        },
-        activeUsers: sum(rs, (r) => r.activeUsers),
-        successRate: success / Math.max(1, success + failed),
-        // Weighted by sign-ins so a quiet tenant doesn't skew the platform figure.
-        tokenP95Ms: sum(rs, (r) => r.tokenP95Ms * (r.signInSuccess + r.signInFailed)) / Math.max(1, success + failed),
-        mfaShare: mfa / Math.max(1, success),
-      };
-    });
+  constructor(status: number, code: string) {
+    super(code);
+    this.status = status;
+    this.code = code;
+  }
+
+  /** A message for people. Never includes response bodies. */
+  get userMessage(): string {
+    if (this.code === "API_UNREACHABLE") {
+      return "The Platform Insights API isn't reachable. Start it with `uv run uvicorn insight_api.main:create_app --factory --port 8100` in example/api.";
+    }
+    if (this.code === "TENANT_NOT_FOUND") return "That tenant no longer exists.";
+    return `The API returned an error (${this.code}).`;
+  }
 }
 
-function sum<T>(items: T[], f: (t: T) => number): number {
-  let total = 0;
-  for (const item of items) total += f(item);
-  return total;
+async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, { signal, headers: { accept: "application/json" } });
+  } catch (err) {
+    if (signal.aborted) throw err;
+    throw new ApiError(0, "API_UNREACHABLE");
+  }
+  const type = res.headers.get("content-type") ?? "";
+  if (!res.ok) {
+    // The dev proxy answers 5xx with no JSON body when the API is down.
+    if (!type.includes("json")) throw new ApiError(res.status, res.status >= 500 ? "API_UNREACHABLE" : "HTTP_ERROR");
+    const body = (await res.json().catch(() => ({}))) as { code?: unknown };
+    const code = typeof body.code === "string" && /^[A-Z_]{1,64}$/.test(body.code) ? body.code : "HTTP_ERROR";
+    throw new ApiError(res.status, code);
+  }
+  if (!type.includes("json")) throw new ApiError(res.status, "INVALID_RESPONSE");
+  return (await res.json()) as T;
 }
 
-function totals(rows: DailyRow[]): Totals {
-  const days = byDay(rows);
-  const success = sum(rows, (r) => r.signInSuccess);
-  const failed = sum(rows, (r) => r.signInFailed);
-  const mfa = sum(rows, (r) => r.assurance.mfa);
-  const signIns = success + failed;
-  return {
-    signIns,
-    success,
-    failed,
-    successRate: success / Math.max(1, signIns),
-    peakActiveUsers: Math.max(0, ...days.map((d) => d.activeUsers)),
-    mfaShare: mfa / Math.max(1, success),
-    tokens: sum(rows, (r) => r.tokens.authorization_code + r.tokens.refresh_token + r.tokens.client_credentials),
-    tokenP95Ms: sum(rows, (r) => r.tokenP95Ms * (r.signInSuccess + r.signInFailed)) / Math.max(1, signIns),
-  };
-}
-
-export function buildDashboard(filter: Filter): DashboardData {
-  const end = ALL_DATES.length;
-  const currentDates = new Set(ALL_DATES.slice(Math.max(0, end - filter.days)));
-  const previousDates = new Set(ALL_DATES.slice(Math.max(0, end - 2 * filter.days), end - filter.days));
-  const scoped = METRICS.daily.filter((r) => filter.tenant === "all" || r.tenant === filter.tenant);
-  const current = scoped.filter((r) => currentDates.has(r.date));
-  const previous = scoped.filter((r) => previousDates.has(r.date));
-
-  const failures = new Map<string, number>();
-  for (const r of current) for (const [k, v] of Object.entries(r.failures)) failures.set(k, (failures.get(k) ?? 0) + v);
-
-  const tenantNames = new Map(METRICS.tenants.map((t) => [t.id, t.name]));
-  const byTenant = new Map<string, number>();
-  for (const r of current) byTenant.set(r.tenant, (byTenant.get(r.tenant) ?? 0) + r.signInSuccess + r.signInFailed);
-
-  const dates = [...currentDates];
-  return {
-    filter,
-    from: dates[0] ?? "",
-    to: dates[dates.length - 1] ?? "",
-    current: totals(current),
-    previous: totals(previous),
-    days: byDay(current),
-    failuresByReason: [...failures.entries()]
-      .map(([id, value]) => ({ id, label: FAILURE_LABELS[id] ?? id, value }))
-      .sort((a, b) => b.value - a.value),
-    signInsByTenant: [...byTenant.entries()]
-      .map(([id, value]) => ({ id, label: tenantNames.get(id) ?? id, value }))
-      .sort((a, b) => b.value - a.value),
-    assurance: {
-      mfa: sum(current, (r) => r.assurance.mfa),
-      password: sum(current, (r) => r.assurance.password),
-    },
-  };
+export async function loadDashboard(filter: Filter, signal: AbortSignal): Promise<DashboardData> {
+  const query = `days=${filter.days}&tenant=${encodeURIComponent(filter.tenant)}`;
+  const [tenants, health, summary, daily, services, credentials] = await Promise.all([
+    getJson<Tenant[]>("/v1/tenants", signal),
+    getJson<Health>("/health", signal),
+    getJson<Summary>(`/v1/metrics/summary?${query}`, signal),
+    getJson<DailySeries>(`/v1/metrics/daily?${query}`, signal),
+    getJson<Service[]>("/v1/services", signal),
+    getJson<Credential[]>(`/v1/credentials?tenant=${encodeURIComponent(filter.tenant)}`, signal),
+  ]);
+  return { filter, tenants, health, summary, daily, services, credentials, fetchedAt: new Date() };
 }
 
 /** Splits a series into `count` consecutive buckets and averages each (for 12-point sparklines). */

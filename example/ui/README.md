@@ -1,13 +1,33 @@
 # Platform Insights
 
-A React + TypeScript (Vite) dashboard of Central IAM platform metrics: sign-ins, tokens, failures, MFA coverage, service health and expiring client secrets. It reads **static sample data** from `src/data/platform-metrics.json` and is **not integrated with Central IAM yet**. The signed-in user is sample data, and "Log out" only switches to a signed-out screen.
+A React + TypeScript (Vite) dashboard of Central IAM platform metrics: sign-ins, tokens, failures, MFA coverage, service health and expiring client secrets. It gets its data from the **Platform Insights API** (`example/api`), which serves sample data. It is **not integrated with Central IAM sign-in yet**: the signed-in user is sample data, and "Log out" only switches to a signed-out screen.
+
+Run the API and the UI in two terminals:
 
 ```sh
-cd example/ui
-npm install
-npm run dev        # http://localhost:3000/insight-ui/
+cd example/api && uv sync && uv run uvicorn insight_api.main:create_app --factory --port 8100
+cd example/ui  && npm install && npm run dev      # http://localhost:3000/insight-ui/
+```
+
+```sh
 npm run check      # ESLint + tsc + production build
 ```
+
+## How the UI reaches the API
+
+The browser calls `/insight-api/...` on the UI's own origin. The Vite dev server and `npm run preview` forward those requests to the API (`proxy` in `vite.config.ts`), so there is no CORS and no API host in the browser bundle.
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `INSIGHT_API_URL` (in `.env` or the shell) | `http://localhost:8100` | Where the Vite proxy sends `/insight-api`. Not exposed to the browser. |
+| `VITE_INSIGHT_API_BASE` (build time) | `/insight-api` | The path or URL the browser calls. In production, route `/insight-api` to the API at the gateway, or set this to the API's URL and allow the UI origin in the API's `INSIGHT_CORS_ORIGINS`. |
+
+Data loading:
+- One filter change makes one set of API calls (summary, daily, credentials, services, tenants, health), so every number on the page comes from the same moment.
+- A newer filter cancels the request in flight, so a slow old response can't overwrite it.
+- While new data loads, the current view stays on screen, dimmed.
+- If the API can't be reached, the page says how to start it and offers **Try again**. If a refresh fails, the last data stays visible with a warning.
+- **Refresh** re-fetches everything; "Updated" shows when the data was last loaded.
 
 The app is served under the path **`/insight-ui/`** (set as `base` in `vite.config.ts`), in development, `npm run preview` and the production build, so it can sit behind a gateway path. Deploy the contents of `dist/` at `/insight-ui/` on the web server.
 
@@ -20,8 +40,8 @@ The app is served under the path **`/insight-ui/`** (set as `base` in `vite.conf
 | `src/pages/Dashboard.tsx` | The dashboard (default page) |
 | `src/pages/Profile.tsx` | User profile, opened from the user menu |
 | `src/pages/SignedOut.tsx` | Shown after logout |
-| `src/data/platform-metrics.json` | Sample metrics: 180 days × 4 tenants, service health, credential expiry |
-| `src/data/metrics.ts` | Types and aggregation: every number derives from one filter (range + tenant) |
+| `src/data/metrics.ts` | API client and response types |
+| `src/data/useDashboard.ts` | Loads the dashboard for a filter: cancels stale requests, keeps the last data while loading |
 | `src/dashboard/` | Chart components: line chart (crosshair + tooltip), bars, segmented bar, stat tiles, status badges |
 | `src/user.ts` | Sample user; replace with the real session when IAM is added |
 
@@ -31,9 +51,10 @@ The app is served under the path **`/insight-ui/`** (set as `base` in `vite.conf
 - **Hero figure** (sign-ins) plus stat tiles with 12-point sparklines.
 - **Charts**: sign-ins per day, tokens by grant type, failures by reason, sign-ins by tenant, MFA vs password share. Each has a **Table** view. Line charts have a crosshair tooltip and keyboard support (focus the chart, use ← / →).
 - **Service health** and **credentials needing attention**: status shown with an icon and a label, not colour alone.
+- Data is loaded from the API for each filter; see *How the UI reaches the API*.
 - Light and dark themes, each with its own colours. The chart palette was checked for colour-blind separation.
 
-To change the numbers, edit the JSON; its shape is typed in `src/data/metrics.ts`. When the real API exists, replace the JSON import with a fetch that returns the same shape.
+To change the numbers, edit `example/api/insight_api/data/platform-metrics.json`, then restart the API.
 
 ## Responsive
 

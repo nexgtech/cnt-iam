@@ -228,3 +228,25 @@ select { font: inherit; color: var(--text); background: var(--surface); border: 
   .stats-grid { grid-template-columns: minmax(0, 1fr); }
   .hero-stat { grid-column: auto; }
 }
+
+/* ---- API states ---- */
+.dashboard-body { display: flex; flex-direction: column; gap: 16px; transition: opacity .15s; }
+/* Refetch keeps the frame: the previous view stays, dimmed, until new data lands. */
+.dashboard-body.refreshing { opacity: .55; pointer-events: none; }
+.refresh { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; }
+button.secondary { background: var(--surface); color: var(--text); border: 1px solid var(--line); }
+button.secondary:hover { background: var(--hover); }
+button.small-button { padding: 5px 12px; font-size: 14px; }
+.spin { display: inline-block; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } .dashboard-body { transition: none; } }
+.loading-card { text-align: center; padding: 64px 24px; }
+.notice, .notice-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.notice { padding: 12px 16px; border-radius: 10px; border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--surface)); }
+.notice-card { padding: 32px 28px; }
+.notice p, .notice-card p { margin: 4px 0 0; }
+.notice code, .notice-card code { font-size: 12px; }
+@media (max-width: 480px) {
+  .refresh { margin-left: 0; width: 100%; justify-content: space-between; }
+  .notice, .notice-card { flex-direction: column; align-items: flex-start; }
+}
