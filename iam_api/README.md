@@ -209,6 +209,44 @@ curl -s -X PUT \
 ```
 
 
+## API catalog and grants (Sprint 1 step 7)
+
+**API resources** are global (ADR-023): one registration per API, identified by its **audience**, the RFC 8707 resource indicator a client sends and the single `aud` of every access token for it. A tenant then **grants** an application the right to call a resource with chosen **scopes**. `PLATFORM_ADMIN` can write; every admin role can read (SDD §13.3).
+
+| Method and path | Purpose |
+|---|---|
+| `POST /api-resources` | Register a resource with its scopes. `audience` is an `https://` URI (no query, fragment or wildcard) |
+| `GET /api-resources` · `GET /api-resources/{id}` | List (filter `status`; keyset paging) or read, with scopes and `ETag` |
+| `PATCH /api-resources/{id}` | Name, owner, `introspection_client_id` (a confidential app, ADR-031). Needs `If-Match` |
+| `POST /api-resources/{id}/status` | `ACTIVE`, `DISABLED` or `RETIRED` (final). Needs `If-Match` |
+| `POST /api-resources/{id}/scopes` · `PATCH …/scopes/{scope_id}` | Add a scope; change its description or status |
+| `POST /tenants/{tenant_id}/grants` | Approve an app's use of a resource with scopes: `201` new, `200` when a revoked grant is approved again |
+| `GET /tenants/{tenant_id}/grants` · `GET …/grants/{grant_id}` | List (filter `application_id`, `resource_id`) or read, with `ETag` |
+| `PUT /tenants/{tenant_id}/grants/{grant_id}/scopes` | Replace the approved scope set; scopes left out are revoked. Needs `If-Match` |
+| `POST /tenants/{tenant_id}/grants/{grant_id}/status` | `SUSPENDED`, `REVOKED`, or back to `APPROVED`. Needs `If-Match` |
+
+Rules:
+- **Audience and resource key never change**, because tokens and APIs depend on them. To move an API, register a new resource.
+- OIDC protocol scopes (`openid`, `profile`, `email`, `offline_access`, …) can't be API scopes. Scope names follow `^[a-z0-9][a-z0-9:._-]*$`, for example `orders.read`.
+- A grant needs **ACTIVE tenant access** for the application, an **ACTIVE resource** and **ACTIVE scopes**, in a `PROVISIONING` or `ACTIVE` tenant. Re-approving a suspended grant applies the same rules. Revoking a grant also revokes its scopes.
+- Every grant shows **`effective`**: whether token issuance would accept it right now (tenant ACTIVE, grant APPROVED, application and resource ACTIVE, tenant access ACTIVE and unexpired), plus `not_effective_because`. Each scope shows its own `effective`.
+- Removing a grant or scope needs no session sweep: token issuance and every refresh re-check grants (SDD §3.2), so new tokens stop immediately and issued ones expire within 5 minutes.
+- Records are never deleted. The acting admin is recorded as approver (dual approval, FR-APP-006, arrives with `admin_approvals`).
+
+Example: register the Platform Insights API and grant the UI two scopes in a tenant.
+
+```sh
+curl -s -X POST http://localhost:8000/iam/api/v1/admin/api-resources \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{
+    "resource_key": "platform-insights-api", "name": "Platform Insights API",
+    "audience": "https://insights-api.example.com", "owner_reference": "insights-team",
+    "scopes": [{"scope_value": "metrics.read"}, {"scope_value": "tenants.read"}]}'
+
+curl -s -X POST "http://localhost:8000/iam/api/v1/admin/tenants/$TENANT_ID/grants" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"application_id\": \"$APP_ID\", \"resource_id\": \"$RESOURCE_ID\", \"scopes\": [\"metrics.read\", \"tenants.read\"]}"
+```
+
 ## Run with PostgreSQL and Redis
 
 From the repository root:
