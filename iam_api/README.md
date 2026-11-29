@@ -111,6 +111,29 @@ No change in Central IAM is needed and there is no downtime. Central IAM reads t
 
 Locally, `client_secret_reference` may be `env:SOME_VARIABLE`, with the value in your `.env`. That form is refused outside local.
 
+## Azure Key Vault (Sprint 2 step 1, ADR-039)
+
+Secrets, signing keys and certificates live in Azure Key Vault. Central IAM reads secrets through `akv:<vault>/<secret>` references, keeps each value at most 5 minutes in memory, and re-reads once when Entra rejects a client secret. Values are never logged or returned by any API.
+
+**Local setup with your dev Key Vault** (one time):
+1. Create a vault, for example `kv-ciam-dev` (Premium if you will test HSM signing keys), and grant **yourself** the role *Key Vault Secrets User* (to read) and *Key Vault Secrets Officer* (to write).
+2. `az login`.
+3. Add `KEY_VAULT_NAMES=kv-ciam-dev` to the repo's `.env`.
+4. Store a secret with its expiry (the value is read from your shell, never typed on the command line):
+   ```sh
+   read -rs SECRET
+   az keyvault secret set --vault-name kv-ciam-dev --name tenant-nexgtech-entra \
+     --value "$SECRET" --expires 2027-03-01T00:00:00Z --output none; unset SECRET
+   ```
+5. Check it resolves (prints version and expiry, never the value):
+   ```sh
+   iam_api/scripts/check_secret.sh akv:kv-ciam-dev/tenant-nexgtech-entra
+   ```
+
+`az login` credentials exist on your machine, not inside the API container. To exercise Key Vault through the running API, start the API on the host (`uv run uvicorn app.main:create_app --factory`); in Docker Compose, keep using `env:` references. Without `KEY_VAULT_NAMES`, Key Vault is simply off.
+
+**On AKS:** enable Workload Identity, create a user-assigned managed identity with a federated credential for the API's service account, and grant it *Key Vault Secrets User* on the vault (plus *Key Vault Crypto User* on the signing vault for Sprint 3). No secret, token or certificate for Key Vault is stored anywhere; outside local the API accepts only workload or managed identity.
+
 ## Admin API (local)
 
 Admin endpoints live under `/iam/api/v1/admin`. Each one needs a Central IAM access token for the admin audience, MFA-level assurance, and an active platform-admin assignment, which is re-checked against the database on every request (ADR-029). Until the token service exists, use the **local-only dev signer** (ADR-035):

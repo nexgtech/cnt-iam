@@ -14,7 +14,9 @@ from app.core.cache import Cache
 from app.core.config import Settings, get_settings
 from app.core.database import Database
 from app.core.errors import install_error_handlers
+from app.core.key_vault import KeyVaultSecretStore, build_credential
 from app.core.logging import configure_logging
+from app.core.secret_resolver import SecretResolver
 from app.domains.tenants.dns import DnsPythonTxtResolver
 from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware
@@ -66,6 +68,8 @@ def create_app(
         try:
             yield
         finally:
+            if secret_store is not None:
+                await secret_store.close()
             await redis_cache.close()
             await db.close()
 
@@ -83,6 +87,16 @@ def create_app(
     app.state.cache = redis_cache
     app.state.readiness_probes = (db, redis_cache)
     app.state.txt_resolver = DnsPythonTxtResolver()
+
+    # Azure Key Vault (ADR-039): enabled when KEY_VAULT_NAMES lists vaults.
+    secret_store: KeyVaultSecretStore | None = (
+        KeyVaultSecretStore(settings, build_credential(settings))
+        if settings.key_vault_name_set
+        else None
+    )
+    app.state.secret_resolver = SecretResolver(
+        secret_store, allow_env=settings.is_local, cache_seconds=settings.secret_cache_seconds
+    )
 
     keys = DatabaseKeyResolver(db, trust_dev_keys=settings.trust_dev_signing_keys)
     app.state.key_resolver = keys
