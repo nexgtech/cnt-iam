@@ -5,9 +5,11 @@ A React + TypeScript (Vite) dashboard of Central IAM platform metrics: sign-ins,
 ```sh
 cd example/ui
 npm install
-npm run dev        # http://localhost:3000
+npm run dev        # http://localhost:3000/insight-ui/
 npm run check      # ESLint + tsc + production build
 ```
+
+The app is served under the path **`/insight-ui/`** (set as `base` in `vite.config.ts`), in development, `npm run preview` and the production build, so it can sit behind a gateway path. Deploy the contents of `dist/` at `/insight-ui/` on the web server.
 
 ## Layout
 
