@@ -6,12 +6,9 @@ authority. Each request still runs in a transaction scoped to exactly that
 tenant, so RLS confines every read and write to it.
 """
 
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Annotated, Literal
 from uuid import UUID
 
-import psycopg
 from fastapi import APIRouter, Depends, Query, Request, Response, status
 
 from app.api.admin.common import (
@@ -19,14 +16,15 @@ from app.api.admin.common import (
     MAX_PAGE_SIZE,
     AuditMeta,
     Page,
+    admin_db,
     audit,
-    audit_rejection,
+    audit_conflict,
     not_found,
     require_if_match,
     set_etag,
     snapshot,
+    tenant_scope,
 )
-from app.core.database import Connection, Database
 from app.core.errors import ApiError
 from app.domains.tenants import service
 from app.domains.tenants.dns import DnsLookupError, TxtResolver, challenge_record
@@ -56,47 +54,6 @@ HighImpactWriteAdmin = Annotated[
 ]
 
 
-def _db(request: Request) -> Database:
-    database: Database = request.app.state.database
-    return database
-
-
-@asynccontextmanager
-async def _tenant_scope(
-    request: Request, tenant_id: UUID, admin: AdminPrincipal
-) -> AsyncIterator[Connection]:
-    """Transaction scoped to one tenant, with the admin as actor. Unknown tenant -> 404."""
-    try:
-        async with _db(request).tenant_transaction(tenant_id, admin.principal_id) as conn:
-            yield conn
-    except psycopg.errors.NoDataFound:
-        raise not_found("tenant") from None
-
-
-async def _audited_rejection(
-    request: Request,
-    admin: AdminPrincipal,
-    exc: ApiError,
-    *,
-    tenant_id: UUID | None,
-    action: str,
-    resource_type: str,
-    resource_id: UUID,
-) -> None:
-    # Business-rule rejections (409) are recorded; validation and auth errors are not.
-    if exc.status == status.HTTP_409_CONFLICT:
-        await audit_rejection(
-            _db(request),
-            admin,
-            AuditMeta.from_request(request),
-            tenant_id=tenant_id,
-            action=action,
-            resource_type=resource_type,
-            resource_id=resource_id,
-            reason=exc.code,
-        )
-
-
 # ---------------------------------------------------------------- tenants
 
 
@@ -106,7 +63,7 @@ async def create_tenant(
 ) -> Tenant:
     """Create a tenant in ``PROVISIONING``. Duplicate keys return 409."""
     meta = AuditMeta.from_request(request)
-    async with _db(request).platform_transaction(admin.principal_id) as conn:
+    async with admin_db(request).platform_transaction(admin.principal_id) as conn:
         row = await service.create_tenant(conn, body)
         # Audit in the new tenant's context so the event carries its tenant_id.
         await conn.execute(
@@ -137,7 +94,7 @@ async def list_tenants(
     cursor: Annotated[str | None, Query(max_length=512)] = None,
 ) -> Page[Tenant]:
     """List tenants, keyset-paginated over an allowlisted sort column."""
-    async with _db(request).platform_transaction(admin.principal_id) as conn:
+    async with admin_db(request).platform_transaction(admin.principal_id) as conn:
         rows, next_cursor = await service.list_tenants(
             conn,
             status=tenant_status,
@@ -155,7 +112,7 @@ async def get_tenant(
     request: Request, response: Response, tenant_id: UUID, admin: ReadAdmin
 ) -> Tenant:
     """Fetch one tenant (with its ETag)."""
-    async with _db(request).platform_transaction(admin.principal_id) as conn:
+    async with admin_db(request).platform_transaction(admin.principal_id) as conn:
         row = await service.get_tenant(conn, tenant_id)
     if row is None:
         raise not_found("tenant")
@@ -170,7 +127,7 @@ async def update_tenant(
     """Rename a tenant. Requires ``If-Match``."""
     expected = require_if_match(request)
     meta = AuditMeta.from_request(request)
-    async with _tenant_scope(request, tenant_id, admin) as conn:
+    async with tenant_scope(request, tenant_id, admin) as conn:
         before, after = await service.update_tenant(conn, tenant_id, expected, body)
         await audit(
             conn,
@@ -204,7 +161,7 @@ async def change_tenant_status(
     expected = require_if_match(request)
     meta = AuditMeta.from_request(request)
     try:
-        async with _tenant_scope(request, tenant_id, admin) as conn:
+        async with tenant_scope(request, tenant_id, admin) as conn:
             before, after, counts = await service.change_tenant_status(
                 conn, tenant_id, expected, body
             )
@@ -224,7 +181,7 @@ async def change_tenant_status(
                 },
             )
     except ApiError as exc:
-        await _audited_rejection(
+        await audit_conflict(
             request,
             admin,
             exc,
@@ -253,7 +210,7 @@ async def add_domain(
     """Register a domain (``PENDING``). Publish the returned TXT record, then verify."""
     meta = AuditMeta.from_request(request)
     try:
-        async with _tenant_scope(request, tenant_id, admin) as conn:
+        async with tenant_scope(request, tenant_id, admin) as conn:
             row = await service.add_domain(conn, tenant_id, body)
             await audit(
                 conn,
@@ -264,7 +221,7 @@ async def add_domain(
                 after=snapshot(row, service.DOMAIN_AUDIT_FIELDS),
             )
     except ApiError as exc:
-        await _audited_rejection(
+        await audit_conflict(
             request,
             admin,
             exc,
@@ -282,7 +239,7 @@ async def add_domain(
 @router.get("/{tenant_id}/domains")
 async def list_domains(request: Request, tenant_id: UUID, admin: ReadAdmin) -> list[Domain]:
     """All of the tenant's domains."""
-    async with _tenant_scope(request, tenant_id, admin) as conn:
+    async with tenant_scope(request, tenant_id, admin) as conn:
         rows = await service.list_domains(conn)
     return [Domain.model_validate(service.present_domain(r)) for r in rows]
 
@@ -292,7 +249,7 @@ async def get_domain(
     request: Request, response: Response, tenant_id: UUID, domain_id: UUID, admin: ReadAdmin
 ) -> Domain:
     """One domain, including the TXT record to publish."""
-    async with _tenant_scope(request, tenant_id, admin) as conn:
+    async with tenant_scope(request, tenant_id, admin) as conn:
         row = await service.get_domain(conn, domain_id)
     if row is None:
         raise not_found("domain")
@@ -316,7 +273,7 @@ async def verify_domain(
         authorizer: AdminAuthorizer = request.app.state.admin_authorizer
         authorizer.require_recent_authentication(admin)
     else:
-        async with _tenant_scope(request, tenant_id, admin) as conn:
+        async with tenant_scope(request, tenant_id, admin) as conn:
             current = await service.get_domain(conn, domain_id)
         if current is None:
             raise not_found("domain")
@@ -336,7 +293,7 @@ async def verify_domain(
                 "DOMAIN_VERIFICATION_FAILED",
                 f"TXT record {name} with the expected value was not found.",
             )
-            await _audited_rejection(
+            await audit_conflict(
                 request,
                 admin,
                 exc,
@@ -347,7 +304,7 @@ async def verify_domain(
             )
             raise exc
     try:
-        async with _tenant_scope(request, tenant_id, admin) as conn:
+        async with tenant_scope(request, tenant_id, admin) as conn:
             before, after = await service.mark_domain_verified(
                 conn, domain_id, method=body.method, challenge=challenge
             )
@@ -365,7 +322,7 @@ async def verify_domain(
                 },
             )
     except ApiError as exc:
-        await _audited_rejection(
+        await audit_conflict(
             request,
             admin,
             exc,
@@ -391,7 +348,7 @@ async def disable_domain(
     """Stop using a domain for home-realm discovery. Requires ``If-Match``."""
     expected = require_if_match(request)
     meta = AuditMeta.from_request(request)
-    async with _tenant_scope(request, tenant_id, admin) as conn:
+    async with tenant_scope(request, tenant_id, admin) as conn:
         before, after = await service.disable_domain(conn, domain_id, expected)
         await audit(
             conn,
@@ -413,7 +370,7 @@ async def disable_domain(
 @router.get("/{tenant_id}/policies")
 async def list_policies(request: Request, tenant_id: UUID, admin: ReadAdmin) -> list[TenantPolicy]:
     """All policy versions, newest first."""
-    async with _tenant_scope(request, tenant_id, admin) as conn:
+    async with tenant_scope(request, tenant_id, admin) as conn:
         rows = await service.list_policies(conn)
     return [TenantPolicy.model_validate(service.present_policy(r)) for r in rows]
 
@@ -423,7 +380,7 @@ async def get_active_policy(
     request: Request, response: Response, tenant_id: UUID, admin: ReadAdmin
 ) -> TenantPolicy:
     """The policy in force."""
-    async with _tenant_scope(request, tenant_id, admin) as conn:
+    async with tenant_scope(request, tenant_id, admin) as conn:
         row = await service.get_active_policy(conn)
     if row is None:
         raise not_found("policy")
@@ -441,7 +398,7 @@ async def create_policy(
 ) -> TenantPolicy:
     """Add a new policy version as ``DRAFT``. Activate it separately."""
     meta = AuditMeta.from_request(request)
-    async with _tenant_scope(request, tenant_id, admin) as conn:
+    async with tenant_scope(request, tenant_id, admin) as conn:
         tenant = await service.get_tenant(conn, tenant_id)
         assert tenant is not None  # noqa: S101 - context set means the tenant exists
         row = await service.create_policy(conn, tenant, body)
@@ -470,7 +427,7 @@ async def activate_policy(
     expected = require_if_match(request)
     meta = AuditMeta.from_request(request)
     try:
-        async with _tenant_scope(request, tenant_id, admin) as conn:
+        async with tenant_scope(request, tenant_id, admin) as conn:
             previous, after = await service.activate_policy(conn, policy_version, expected)
             await audit(
                 conn,
@@ -482,7 +439,7 @@ async def activate_policy(
                 after=snapshot(after, service.POLICY_AUDIT_FIELDS),
             )
     except ApiError as exc:
-        await _audited_rejection(
+        await audit_conflict(
             request,
             admin,
             exc,

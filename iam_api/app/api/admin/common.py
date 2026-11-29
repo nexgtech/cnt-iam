@@ -8,13 +8,15 @@
 """
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import Request, Response
+import psycopg
+from fastapi import Request, Response, status
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
@@ -186,3 +188,53 @@ async def audit_rejection(
 
 stale_version = precondition_failed
 __all__ = ["decode_cursor", "encode_cursor", "stale_version"]
+
+
+# ---------------------------------------------------------------- request helpers
+
+
+def admin_db(request: Request) -> Database:
+    """The application's database."""
+    database: Database = request.app.state.database
+    return database
+
+
+@asynccontextmanager
+async def tenant_scope(
+    request: Request, tenant_id: UUID, admin: AdminPrincipal
+) -> AsyncIterator[Connection]:
+    """Transaction scoped to one tenant, with the admin as actor. Unknown tenant -> 404.
+
+    Platform admins are authorized for every tenant (ADR-029), so ``tenant_id``
+    selects the target rather than proving authority; RLS still confines the
+    transaction to that one tenant.
+    """
+    try:
+        async with admin_db(request).tenant_transaction(tenant_id, admin.principal_id) as conn:
+            yield conn
+    except psycopg.errors.NoDataFound:
+        raise not_found("tenant") from None
+
+
+async def audit_conflict(
+    request: Request,
+    admin: AdminPrincipal,
+    exc: ApiError,
+    *,
+    tenant_id: UUID | None,
+    action: str,
+    resource_type: str,
+    resource_id: UUID,
+) -> None:
+    """Record a business-rule rejection (409). Validation and auth errors are not audited."""
+    if exc.status == status.HTTP_409_CONFLICT:
+        await audit_rejection(
+            admin_db(request),
+            admin,
+            AuditMeta.from_request(request),
+            tenant_id=tenant_id,
+            action=action,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            reason=exc.code,
+        )

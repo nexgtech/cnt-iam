@@ -2,7 +2,6 @@
 the caller's transaction (tenant/actor context already set)."""
 
 import secrets
-from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
@@ -13,6 +12,7 @@ from psycopg.types.json import Jsonb
 from app.core.database import Connection
 from app.core.errors import ApiError, precondition_failed
 from app.core.pagination import decode_cursor, encode_cursor
+from app.domains.sessions.revocation import RevocationCounts, revoke_sessions
 from app.domains.tenants.dns import challenge_record
 from app.domains.tenants.models import (
     ACCESS_ENDING_STATUSES,
@@ -139,62 +139,6 @@ async def update_tenant(
     return before, after
 
 
-@dataclass(frozen=True)
-class RevocationCounts:
-    sso_sessions: int = 0
-    refresh_token_families: int = 0
-    refresh_tokens: int = 0
-    logout_notifications: int = 0
-
-
-_REVOKE_TENANT_SQL = """
-WITH revoked_sso AS (
-  UPDATE central_iam.sso_sessions
-     SET status = 'REVOKED', revoked_at = now(), revocation_reason = %(reason)s
-   WHERE tenant_id = %(tenant)s AND status = 'ACTIVE'
-  RETURNING id),
-revoked_app AS (
-  UPDATE central_iam.application_sessions
-     SET status = 'REVOKED', revoked_at = now(), revocation_reason = %(reason)s
-   WHERE tenant_id = %(tenant)s AND status = 'ACTIVE'
-  RETURNING sso_session_id, application_id),
-revoked_families AS (
-  UPDATE central_iam.refresh_token_families
-     SET status = 'REVOKED', revoked_at = now(), revocation_reason = %(reason)s
-   WHERE tenant_id = %(tenant)s AND status = 'ACTIVE'
-  RETURNING id),
-revoked_tokens AS (
-  UPDATE central_iam.refresh_tokens
-     SET status = 'REVOKED', revoked_at = now()
-   WHERE tenant_id = %(tenant)s AND status = 'ACTIVE'
-  RETURNING id),
-queued AS (
-  INSERT INTO central_iam.logout_notifications (tenant_id, sso_session_id, application_id)
-  SELECT DISTINCT %(tenant)s::uuid, ra.sso_session_id, ra.application_id
-    FROM revoked_app ra
-    JOIN central_iam.applications a
-      ON a.id = ra.application_id AND a.backchannel_logout_uri IS NOT NULL
-  ON CONFLICT (sso_session_id, application_id) DO NOTHING
-  RETURNING id)
-SELECT (SELECT count(*) FROM revoked_sso)      AS sso_sessions,
-       (SELECT count(*) FROM revoked_families) AS refresh_token_families,
-       (SELECT count(*) FROM revoked_tokens)   AS refresh_tokens,
-       (SELECT count(*) FROM queued)           AS logout_notifications
-"""
-
-
-async def revoke_tenant_sessions(
-    conn: Connection, tenant_id: UUID, reason: str
-) -> RevocationCounts:
-    """Revoke every active SSO/application session and refresh family in the tenant,
-    and queue back-channel logout for applications that registered it (ADR-017)."""
-    row = await (
-        await conn.execute(_REVOKE_TENANT_SQL, {"tenant": tenant_id, "reason": reason})
-    ).fetchone()
-    assert row is not None  # noqa: S101 - aggregate query always returns a row
-    return RevocationCounts(**{k: int(v) for k, v in row.items()})
-
-
 async def change_tenant_status(
     conn: Connection, tenant_id: UUID, expected_version: int, change: TenantStatusChange
 ) -> tuple[Row, Row, RevocationCounts]:
@@ -241,8 +185,8 @@ async def change_tenant_status(
     assert after is not None  # noqa: S101 - row was locked above
     counts = RevocationCounts()
     if change.status in ACCESS_ENDING_STATUSES:
-        counts = await revoke_tenant_sessions(
-            conn, tenant_id, f"tenant_{change.status.value.lower()}"
+        counts = await revoke_sessions(
+            conn, tenant_id=tenant_id, reason=f"tenant_{change.status.value.lower()}"
         )
     return before, after, counts
 

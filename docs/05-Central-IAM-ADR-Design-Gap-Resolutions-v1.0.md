@@ -110,6 +110,12 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 - For the Entra adapter, the external identity key is **(issuer, `oid`)**, where issuer is the exact tenant-specific v2.0 issuer containing `tid`. The `tid` claim must equal the configured directory. `sub` may be stored for diagnostics but is never used for lookup.
 - In the MVP, **one Entra directory (`tid`) belongs to exactly one Central IAM tenant.** An issuer is unique across active identity-provider records platform-wide. Sharing a directory across tenants needs a future ADR.
 - Cross-tenant or cross-provider **linking of principals is not supported in the MVP** (FR-PRI-005). Each (issuer, `oid`) resolves to one principal.
+- **Changing a tenant's directory** (added in Sprint 1). An IdP's directory ID can change only while no identities are linked to it. Otherwise, switch directories in three steps:
+  1. Create a new IdP for the new directory; it starts `PENDING`.
+  2. Pre-provision members against it with `identity_provider_id`.
+  3. Activate it with `replace_active: true`. In one transaction this makes it `ACTIVE`, makes the old IdP `DISABLED` and revokes the old IdP's sessions, so the tenant always keeps exactly one active IdP.
+
+  Users of the new directory are new principals, because principals are never linked across directories. For the platform tenant this is the only way to leave the active IdP, since it can never be disabled outright.
 - **B2B guests.** A guest authenticates in the host directory and receives a host-directory `oid`, so it maps naturally to a principal and membership in the host tenant. Guest access is allowed only if the tenant policy sets `allow_guest_users=true` (default `false`). Guests are detected through the Entra `acct` optional claim (`1` = guest); if the claim is absent, the user is treated as a guest for policy purposes (fail closed).
 - `email`, `preferred_username` and `name` are display attributes only. Central IAM never asserts `email_verified=true` for Entra-sourced email. Integration guidance requires relying parties to key on `sub`.
 
