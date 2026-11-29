@@ -303,6 +303,28 @@ curl -s -X POST "http://localhost:8000/iam/api/v1/admin/platform-admins/$ASSIGNM
   -H "Authorization: Bearer $SA_TOKEN" -H 'Content-Type: application/json' -d '{"reason": "approved"}'
 ```
 
+## Signing keys (Sprint 1 step 10)
+
+Central IAM signs tokens with RS256 keys whose **private half stays in Vault transit**. PostgreSQL holds only the Vault reference and the public JWK (ADR-024). `/iam/api/v1/admin/signing-keys` manages the lifecycle: `SECURITY_ADMIN` writes (high-impact), `SECURITY_ADMIN` and `AUDITOR` read. Every transition is audited and recorded in the append-only `key_rotation_events`.
+
+| Method and path | Effect |
+|---|---|
+| `POST /signing-keys` | Register a key created in Vault: `key_reference` (`vault:…`) + **public** JWK (RSA ≥ 3072, RS256, with `kid`). `GENERATED`, not trusted yet |
+| `POST /signing-keys/{id}/publish` | `PUBLISHED`: in `/iam/jwks`, trusted for verification |
+| `POST /signing-keys/{id}/activate` | `ACTIVE`: the signing key, **at least 24 h after publishing**. The previous active key becomes `RETIRING` in the same transaction |
+| `POST /signing-keys/{id}/retire` | Abandon an unused key, or retire a `RETIRING` key **after 24 h of overlap**. The active key can't be retired |
+| `POST /signing-keys/{id}/compromise` | `COMPROMISED`: untrusted and out of JWKS at once; `"revoke_sessions": true` also ends every SSO session in every tenant |
+| `GET /iam/jwks` (public) | Published, active and retiring keys; `Cache-Control: public, max-age=300` |
+
+Planned rotation (every 90 days):
+1. Create the new key in Vault transit; register its public JWK; **publish** it.
+2. After at least 24 hours, **activate** it. The old key moves to `RETIRING` and still verifies the tokens it signed.
+3. After at least 24 more hours, **retire** the old key.
+
+Keep a **published standby key** at all times: if the active key is compromised, signing stops immediately, and only a key published 24 hours earlier can take over without waiting. After a compromise, other API processes stop trusting the key within their 5-minute cache; the residual exposure is that cache age plus the access-token lifetime (ADR-024).
+
+Creating keys inside Vault from the API arrives with the Vault client (Sprint 2). The local dev signer (`dev-local:` keys, ADR-035) is unchanged; such keys appear in JWKS only when `ENVIRONMENT=local` and can't be registered through this API.
+
 ## Run with PostgreSQL and Redis
 
 From the repository root:

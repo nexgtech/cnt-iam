@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from psycopg_pool import PoolTimeout
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from app.api import admin, health
+from app.api import admin, health, jwks
 from app.core.cache import Cache
 from app.core.config import Settings, get_settings
 from app.core.database import Database
@@ -85,6 +85,7 @@ def create_app(
     app.state.txt_resolver = DnsPythonTxtResolver()
 
     keys = DatabaseKeyResolver(db, trust_dev_keys=settings.trust_dev_signing_keys)
+    app.state.key_resolver = keys
     app.state.admin_authorizer = AdminAuthorizer(
         database=db,
         validator=AccessTokenValidator(
@@ -95,6 +96,7 @@ def create_app(
 
     install_error_handlers(app)
     app.include_router(health.router)
+    app.include_router(jwks.router)
     app.include_router(admin.router)
 
     # Added innermost first; the last one added is the outermost.

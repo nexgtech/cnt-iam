@@ -91,6 +91,15 @@ class DatabaseKeyResolver:
             await self.refresh()
         return self._keys.get(kid)
 
+    def invalidate(self) -> None:
+        """Drop the cache so the next lookup reloads (after a key compromise).
+
+        Other processes pick the change up within their TTL (ADR-024: the residual
+        exposure is the cache age plus the access-token lifetime).
+        """
+        self._keys = {}
+        self._loaded_at = None
+
     async def refresh(self) -> None:
         """Reload keys unless a reload happened within the minimum interval."""
         async with self._lock:

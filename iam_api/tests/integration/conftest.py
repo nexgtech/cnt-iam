@@ -249,6 +249,7 @@ class FakeTxtResolver:
 class AdminApi:
     client: Any
     dns: FakeTxtResolver
+    app: Any = None
 
 
 @pytest.fixture
@@ -264,7 +265,7 @@ async def admin_api(runtime_settings: Settings, platform: Platform) -> AsyncIter
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield AdminApi(client=client, dns=dns)
+            yield AdminApi(client=client, dns=dns, app=app)
 
 
 @asynccontextmanager
@@ -278,7 +279,7 @@ async def custom_api(pg: PgInfo, redis_url: str, **overrides: Any) -> AsyncItera
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield AdminApi(client=client, dns=FakeTxtResolver())
+            yield AdminApi(client=client, dns=FakeTxtResolver(), app=app)
 
 
 @pytest.fixture
