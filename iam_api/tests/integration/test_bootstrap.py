@@ -15,6 +15,7 @@ from app.main import create_app
 from app.ops.bootstrap import AdminSpec, BootstrapError, BootstrapPlan, run_bootstrap
 from app.ops.migrate import apply_migrations
 from app.security.admin import AdminRole
+from devtools.dev_token import open_session
 from tests.integration.conftest import MIGRATIONS, PgInfo, _insert_key, integration_settings
 from tests.tokens import SigningKey, admin_claims, mint
 
@@ -205,7 +206,12 @@ async def test_bootstrapped_admin_can_call_admin_api(fresh_db: FreshDb, redis_ur
     settings = integration_settings(fresh_db.pg, redis_url, postgres_db=fresh_db.name)
     app = create_app(settings)
     admin = result.admins[0]
-    token = mint(key, admin_claims(subject=admin.principal_id, tenant_id=result.platform_tenant_id))
+    with fresh_db.superuser() as su:
+        sid = open_session(su, tenant_id=result.platform_tenant_id, principal_id=admin.principal_id)
+    token = mint(
+        key,
+        admin_claims(subject=admin.principal_id, tenant_id=result.platform_tenant_id, sid=sid),
+    )
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:

@@ -326,3 +326,82 @@ async def test_service_principal_cannot_administer(
     response = await client.get("/iam/api/v1/admin/me", headers=bearer(platform, principal))
     assert response.status_code == 403
     assert last_denial(superuser, principal) == "principal_not_human"
+
+
+# --- The token's SSO session (ADR-016, Blueprint Sprint 2)
+
+ME = "/iam/api/v1/admin/me"
+
+
+def end_session(conn: psycopg.Connection[Any], principal: UUID, change: str) -> None:
+    conn.execute(
+        f"UPDATE central_iam.sso_sessions SET {change} WHERE principal_id = %s",  # noqa: S608 - test literals
+        (principal,),
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "status = 'REVOKED', revoked_at = now()",
+        "status = 'EXPIRED'",
+        "idle_expires_at = now() - interval '1 second'",
+        "authenticated_at = now() - interval '13 hours', "
+        "absolute_expires_at = now() - interval '1 second', "
+        "idle_expires_at = now() - interval '2 seconds'",
+    ],
+    ids=["revoked", "expired", "idle", "absolute"],
+)
+async def test_ending_the_session_ends_admin_access_now(
+    client: httpx.AsyncClient,
+    platform: Platform,
+    make_admin: AdminFactory,
+    superuser: psycopg.Connection[Any],
+    change: str,
+) -> None:
+    principal = make_admin("PLATFORM_ADMIN")
+    headers = bearer(platform, principal)  # a still-valid token
+    assert (await client.get(ME, headers=headers)).status_code == 200
+    end_session(superuser, principal, change)
+    response = await client.get(ME, headers=headers)
+    assert response.status_code == 401
+    assert 'error="invalid_token"' in response.headers["www-authenticate"]
+    assert last_denial(superuser, principal) == "session_ended"
+
+
+@pytest.mark.parametrize("sid", [None, "sid-of-nobody-00000000000000"], ids=["missing", "unknown"])
+async def test_a_token_needs_a_live_session(
+    client: httpx.AsyncClient,
+    platform: Platform,
+    make_admin: AdminFactory,
+    superuser: psycopg.Connection[Any],
+    sid: str | None,
+) -> None:
+    principal = make_admin("PLATFORM_ADMIN")
+    response = await client.get(ME, headers=bearer(platform, principal, sid=sid))
+    assert response.status_code == 401
+    assert last_denial(superuser, principal) == "session_ended"
+
+
+async def test_another_admins_session_is_not_enough(
+    client: httpx.AsyncClient,
+    platform: Platform,
+    make_admin: AdminFactory,
+) -> None:
+    from tests.tokens import session_sid  # noqa: PLC0415
+
+    me, other = make_admin("PLATFORM_ADMIN"), make_admin("PLATFORM_ADMIN")
+    response = await client.get(ME, headers=bearer(platform, me, sid=session_sid(other)))
+    assert response.status_code == 401
+
+
+async def test_lost_role_is_still_403_before_the_session_check(
+    client: httpx.AsyncClient,
+    platform: Platform,
+    make_admin: AdminFactory,
+    superuser: psycopg.Connection[Any],
+) -> None:
+    principal = make_admin("PLATFORM_ADMIN", assignment_status="REVOKED")
+    end_session(superuser, principal, "status = 'REVOKED', revoked_at = now()")
+    response = await client.get(ME, headers=bearer(platform, principal))
+    assert response.status_code == 403

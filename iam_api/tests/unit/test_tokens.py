@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from app.security.assurance import AssuranceLevel
 from app.security.keys import load_public_jwk
 from app.security.tokens import AccessTokenValidator, InvalidTokenError
-from tests.tokens import ADMIN_AUDIENCE, ISSUER, SigningKey, admin_claims, mint
+from tests.tokens import ADMIN_AUDIENCE, ISSUER, SigningKey, admin_claims, mint, session_sid
 
 SUBJECT = uuid.UUID("11111111-1111-4111-8111-111111111111")
 TENANT = uuid.UUID("22222222-2222-4222-8222-222222222222")
@@ -75,7 +75,7 @@ async def test_valid_token(key: SigningKey) -> None:
     assert result.scopes == {"admin.read", "audit.read"}
     assert result.assurance is AssuranceLevel.MFA
     assert result.client_id == "admin-console"
-    assert result.session_id == "sid-test-0000000000000000"
+    assert result.session_id == session_sid(result.subject)
 
 
 async def test_application_at_jwt_typ_is_accepted(key: SigningKey) -> None:

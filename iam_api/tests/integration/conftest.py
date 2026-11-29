@@ -4,6 +4,7 @@ The API under test connects as ``central_iam_runtime`` exactly as in every
 environment; the container superuser is used only to apply DDL and seed data.
 """
 
+import hashlib
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
@@ -29,7 +30,7 @@ from testcontainers.community.redis import RedisContainer
 from app.core.config import Settings
 from app.core.database import Database
 from tests.conftest import make_settings
-from tests.tokens import SigningKey
+from tests.tokens import SigningKey, session_sid
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 RUNTIME_PASSWORD = "runtime-integration-test"
@@ -139,6 +140,7 @@ class Platform:
     tenant_id: UUID
     key: SigningKey
     dev_key: SigningKey
+    identity_provider_id: UUID
 
 
 def _insert_key(
@@ -178,7 +180,15 @@ def platform(pg: PgInfo) -> Iterator[Platform]:
             status="ACTIVE",
         )
         _insert_key(conn, dev_key, reference="dev-local:it", status="PUBLISHED")
-    yield Platform(tenant_id=tenant_id, key=key, dev_key=dev_key)
+        idp_id, entra_tid = uuid4(), uuid4()
+        issuer = f"https://login.microsoftonline.com/{entra_tid}/v2.0"
+        conn.execute(
+            "INSERT INTO central_iam.identity_providers (id, tenant_id, provider_name, "
+            "entra_tenant_id, issuer, authority_url, status) "
+            "VALUES (%s, %s, 'Platform Entra ID', %s, %s, %s, 'ACTIVE')",
+            (idp_id, tenant_id, entra_tid, issuer, issuer),
+        )
+    yield Platform(tenant_id=tenant_id, key=key, dev_key=dev_key, identity_provider_id=idp_id)
 
 
 AdminFactory = Callable[..., UUID]
@@ -203,17 +213,35 @@ def make_admin(superuser: psycopg.Connection[Any], platform: Platform) -> AdminF
                 (principal, principal_status, principal_type),
             )
             if membership_status is not None:
-                superuser.execute(
+                membership = superuser.execute(
                     "INSERT INTO central_iam.tenant_memberships "
                     "(tenant_id, principal_id, source, status, joined_at, expires_at, "
                     "suspended_at) "
-                    "VALUES (%s, %s, 'BOOTSTRAP', %s, now() - interval '2 days', %s, %s)",
+                    "VALUES (%s, %s, 'BOOTSTRAP', %s, now() - interval '2 days', %s, %s) "
+                    "RETURNING id",
                     (
                         platform.tenant_id,
                         principal,
                         membership_status,
                         membership_expires,
                         datetime.now(UTC) if membership_status == "SUSPENDED" else None,
+                    ),
+                ).fetchone()
+                assert membership is not None
+                # The SSO session the admin's tokens point at (sid, ADR-016).
+                superuser.execute(
+                    "INSERT INTO central_iam.sso_sessions (tenant_id, principal_id, "
+                    "membership_id, identity_provider_id, sid, cookie_digest, authenticated_at, "
+                    "auth_time, assurance_level, idle_expires_at, absolute_expires_at) "
+                    "VALUES (%s, %s, %s, %s, %s, %s, now(), now(), 'MFA', "
+                    "now() + interval '2 hours', now() + interval '12 hours')",
+                    (
+                        platform.tenant_id,
+                        principal,
+                        membership[0],
+                        platform.identity_provider_id,
+                        session_sid(principal),
+                        hashlib.sha256(principal.bytes).digest(),
                     ),
                 )
             for role in roles:

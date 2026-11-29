@@ -199,7 +199,7 @@ TOKEN=$(iam_api/scripts/dev_token.sh mint --sub <principal-uuid>)
 curl -H "Authorization: Bearer $TOKEN" http://localhost:8000/iam/api/v1/admin/me
 ```
 
-`mint` options: `--scope`, `--acr` (`mfa` by default), `--auth-age` (seconds since authentication; high-impact operations need ≤ 900), `--lifetime` (≤ 900) and `--tenant` (defaults to the platform tenant). The principal must already be a platform admin; the bootstrap job creates the first one. The private key stays in git-ignored `iam_api/.dev-keys/`. The tool refuses to run outside `ENVIRONMENT=local`, and the service ignores `dev-local:` keys anywhere else.
+`mint` options: `--scope`, `--acr` (`mfa` by default), `--auth-age` (seconds since authentication; high-impact operations need ≤ 900), `--lifetime` (≤ 900) and `--tenant` (defaults to the platform tenant). The principal must already be a platform admin; the bootstrap job creates the first one. Each `mint` also opens a real 8-hour SSO session for the principal and puts its `sid` in the token, because the admin API requires the token's session to be ACTIVE (Sprint 2 step 6). Revoking that session (for example with `POST /admin/tenants/{platform_tenant_id}/sessions/revoke`) ends the token's access immediately. The private key stays in git-ignored `iam_api/.dev-keys/`. The tool refuses to run outside `ENVIRONMENT=local`, and the service ignores `dev-local:` keys anywhere else.
 
 ## Applications and client credentials (Sprint 1 step 5)
 

@@ -11,7 +11,14 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
 from app.security.assurance import AssuranceLevel
 from app.security.keys import DEV_KEY_REFERENCE_PREFIX
 from app.security.tokens import AccessTokenValidator
-from devtools.dev_token import DevKey, DevTokenError, keygen, load_active_dev_key, mint
+from devtools.dev_token import (
+    DevKey,
+    DevTokenError,
+    keygen,
+    load_active_dev_key,
+    mint,
+    open_session,
+)
 from tests.integration.conftest import Platform
 from tests.tokens import ADMIN_AUDIENCE, ISSUER
 
@@ -113,3 +120,23 @@ def test_mint_enforces_platform_lifetime_maximum(tmp_path: Path) -> None:
             tenant_id=uuid4(),
             lifetime_seconds=3600,
         )
+
+
+def test_open_session_backs_dev_tokens(
+    superuser: psycopg.Connection[Any], platform: Platform, make_admin: Any
+) -> None:
+    principal = make_admin("PLATFORM_ADMIN")
+    sid = open_session(superuser, tenant_id=platform.tenant_id, principal_id=principal)
+    row = superuser.execute(
+        "SELECT status, principal_id, auth_time_source FROM central_iam.sso_sessions WHERE sid = %s",
+        (sid,),
+    ).fetchone()
+    assert row == ("ACTIVE", principal, "UPSTREAM_CLAIM")
+
+
+def test_open_session_needs_an_active_membership(
+    superuser: psycopg.Connection[Any], platform: Platform, make_admin: Any
+) -> None:
+    principal = make_admin("PLATFORM_ADMIN", membership_status=None)
+    with pytest.raises(DevTokenError, match="ACTIVE membership"):
+        open_session(superuser, tenant_id=platform.tenant_id, principal_id=principal)

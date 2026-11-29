@@ -36,6 +36,11 @@ class SigningKey:
         return jwk
 
 
+def session_sid(principal: uuid.UUID) -> str:
+    """The SSO session id ``make_admin`` opens for ``principal`` (tests only)."""
+    return f"sid-{principal.hex}"
+
+
 def admin_claims(
     *,
     subject: uuid.UUID,
@@ -60,7 +65,7 @@ def admin_claims(
         "jti": str(uuid.uuid4()),
         "auth_time": issued - auth_age_seconds,
         "acr": assurance.acr,
-        "sid": "sid-test-0000000000000000",
+        "sid": session_sid(subject),
     }
     claims.update(overrides)
     return {k: v for k, v in claims.items() if v is not None}

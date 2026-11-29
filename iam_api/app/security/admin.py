@@ -11,6 +11,10 @@ Every admin request needs, in order:
    platform-tenant membership, and it has an active, unexpired assignment of a
    role the capability permits. Tokens alone never authorize administration,
    so revoking an assignment takes effect on the next request.
+5. The token's ``sid`` names an ACTIVE, unexpired SSO session of the same
+   principal and membership (ADR-016, Blueprint Sprint 2). Signing out or
+   revoking the session ends admin access on the next request, not at token
+   expiry. A token without a live session gets 401, so the console signs in again.
 """
 
 import logging
@@ -129,6 +133,12 @@ SELECT t.status AS tenant_status,
        p.principal_type,
        m.status AS membership_status,
        m.expires_at IS NOT NULL AND m.expires_at <= now() AS membership_expired,
+       EXISTS (
+         SELECT 1 FROM central_iam.sso_sessions s
+          WHERE s.sid = %(sid)s AND s.principal_id = p.id AND s.membership_id = m.id
+            AND s.status = 'ACTIVE' AND s.idle_expires_at > now()
+            AND s.absolute_expires_at > now()
+       ) AS session_active,
        ARRAY(
          SELECT a.admin_role::text
            FROM central_iam.platform_admin_assignments a
@@ -215,7 +225,12 @@ class AdminAuthorizer:
 
         async with self._database.tenant_transaction(platform_tenant_id) as conn:
             cur = await conn.execute(
-                _ACCESS_SQL, {"principal": claims.subject, "tenant": platform_tenant_id}
+                _ACCESS_SQL,
+                {
+                    "principal": claims.subject,
+                    "tenant": platform_tenant_id,
+                    "sid": claims.session_id,
+                },
             )
             row = await cur.fetchone()
 
@@ -228,6 +243,10 @@ class AdminAuthorizer:
         if reason is not None:
             await self._record_denial(claims, capability, reason)
             raise _forbidden()
+        if not (row and row["session_active"]):
+            # Signed out, revoked or expired: the token is no longer usable (ADR-016).
+            await self._record_denial(claims, capability, "session_ended")
+            raise _unauthenticated("invalid_token", "The session has ended")
         return AdminPrincipal(
             principal_id=claims.subject,
             platform_tenant_id=platform_tenant_id,

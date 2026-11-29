@@ -154,6 +154,60 @@ def platform_tenant_id(conn: psycopg.Connection[Any]) -> uuid.UUID:
     return uuid.UUID(str(row[0]))
 
 
+def open_session(
+    conn: psycopg.Connection[Any],
+    *,
+    tenant_id: uuid.UUID,
+    principal_id: uuid.UUID,
+    assurance: AssuranceLevel = AssuranceLevel.MFA,
+    auth_age_seconds: int = 0,
+    hours: int = 8,
+) -> str:
+    """Open a real SSO session for the principal (ADR-016); return its ``sid``.
+
+    The admin API requires the token's ``sid`` to name an ACTIVE session, so dev
+    tokens behave like console tokens: revoking the session ends access.
+    """
+    sid = secrets.token_urlsafe(32)
+    with conn.transaction():
+        conn.execute("SELECT central_iam.set_request_context(%s, %s)", (tenant_id, principal_id))
+        row = conn.execute(
+            "SELECT m.id AS membership_id, "
+            "(SELECT id FROM central_iam.identity_providers "
+            "  WHERE tenant_id = m.tenant_id AND status = 'ACTIVE' LIMIT 1) AS idp_id "
+            "FROM central_iam.tenant_memberships m "
+            "WHERE m.tenant_id = %s AND m.principal_id = %s AND m.status = 'ACTIVE'",
+            (tenant_id, principal_id),
+        ).fetchone()
+        if row is None or row[1] is None:
+            raise DevTokenError(
+                "the principal needs an ACTIVE membership and the tenant an ACTIVE "
+                "identity provider"
+            )
+        conn.execute(
+            "INSERT INTO central_iam.sso_sessions (tenant_id, principal_id, membership_id, "
+            "identity_provider_id, sid, cookie_digest, authenticated_at, auth_time, "
+            "auth_time_source, assurance_level, acr, idle_expires_at, absolute_expires_at) "
+            "VALUES (%s, %s, %s, %s, %s, %s, now(), now() - make_interval(secs => %s), "
+            "'UPSTREAM_CLAIM', %s, %s, now() + make_interval(hours => %s), "
+            "now() + make_interval(hours => %s))",
+            (
+                tenant_id,
+                principal_id,
+                row[0],
+                row[1],
+                sid,
+                secrets.token_bytes(32),  # no browser holds this session's cookie
+                auth_age_seconds,
+                assurance.name,
+                assurance.acr,
+                hours,
+                hours,
+            ),
+        )
+    return sid
+
+
 def mint(
     key: DevKey,
     *,
@@ -166,6 +220,7 @@ def mint(
     auth_age_seconds: int = 0,
     lifetime_seconds: int = 300,
     client_id: str = "dev-admin-console",
+    sid: str | None = None,
     now: int | None = None,
 ) -> str:
     """Sign an RS256 ``at+jwt`` access token with the dev key."""
@@ -184,7 +239,7 @@ def mint(
         "jti": str(uuid.uuid4()),
         "auth_time": issued - auth_age_seconds,
         "acr": assurance.acr,
-        "sid": f"dev-{secrets.token_urlsafe(16)}",
+        "sid": sid or f"dev-{secrets.token_urlsafe(16)}",
     }
     return jwt.encode(
         claims, key.private_key, algorithm="RS256", headers={"kid": key.kid, "typ": "at+jwt"}
@@ -227,6 +282,14 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
             key = load_active_dev_key(conn, DEFAULT_KEYS_DIR)
             tenant = args.tenant or platform_tenant_id(conn)
+            assurance = AssuranceLevel[args.acr.upper()]
+            sid = open_session(
+                conn,
+                tenant_id=tenant,
+                principal_id=args.sub,
+                assurance=assurance,
+                auth_age_seconds=args.auth_age,
+            )
         token = mint(
             key,
             issuer=settings.iam_issuer,
@@ -234,9 +297,10 @@ def main(argv: list[str] | None = None) -> int:
             subject=args.sub,
             tenant_id=tenant,
             scope=args.scope,
-            assurance=AssuranceLevel[args.acr.upper()],
+            assurance=assurance,
             auth_age_seconds=args.auth_age,
             lifetime_seconds=args.lifetime,
+            sid=sid,
         )
     except (DevTokenError, psycopg.Error) as exc:
         print(f"dev_token: {exc}", file=sys.stderr)
