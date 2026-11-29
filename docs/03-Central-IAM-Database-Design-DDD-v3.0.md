@@ -9,7 +9,7 @@
 | Backend | Python 3.12 / FastAPI |
 | Status | Canonical logical/physical design baseline; SQL execution and security validation remain evidence-gated |
 | Aligns with | BRD v1.2, System Design v3.0, ADR register v1.0 |
-| DDL directory | `iam_api/migrations/` (`000_roles.sql` to `010_functions_and_grants.sql`) |
+| DDL directory | `iam_api/migrations/` (baseline `000_roles.sql` to `010_functions_and_grants.sql`, then forward scripts `011_…`) |
 | DDL verification | `iam_api/tests/db/security_checks.sql`, run with `iam_api/scripts/verify_ddl.sh` |
 
 ## Document control
@@ -402,6 +402,7 @@ Fresh-install baseline in `iam_api/migrations/`, applied in order by a superuser
 | 9 | `009_constraints_and_rls.sql` | Actor FKs and metadata triggers; integrity triggers (redirect URIs, credentials, service binding, introspection client, session lifetimes); forced RLS on 16 tables |
 | 10 | `010_functions_and_grants.sql` | `set_request_context`, `record_audit_event`, `record_auth_event`, `resolve_*` lookups, function ownership, all grants |
 | 11 | `011_idp_client_credentials.sql` | Customer-owned Entra apps: client ID, auth method, Vault secret reference, observed credential status (ADR-036). First forward script. |
+| 12 | `012_credential_limit_lock.sql` | The credential trigger locks the application `FOR UPDATE` (was `FOR SHARE`), so the two-active-credentials rule (ADR-025) holds when writers race. |
 
 **Applying scripts: `python -m app.ops.migrate`.** The runner keeps a checksummed history in `central_iam.schema_migrations` (created by `001`; append-only; no runtime access). On each run it applies only pending scripts and records each one as soon as it succeeds. It **refuses** if:
 - a recorded script was edited (SHA-256 mismatch);

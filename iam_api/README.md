@@ -206,6 +206,8 @@ The DDL lives in `migrations/` as an ordered fresh-install baseline:
 | `001`–`008` | Schema, tables, constraints, indexes, event partitions through Dec 2027 |
 | `009_constraints_and_rls.sql` | Actor FKs, metadata and integrity triggers, forced tenant RLS |
 | `010_functions_and_grants.sql` | Request context, audit/auth event functions, pre-tenant lookups, all grants |
+| `011_idp_client_credentials.sql` | Customer-owned Entra apps (ADR-036). First forward script |
+| `012_credential_limit_lock.sql` | Credential trigger locks the application exclusively, so the two-active limit holds under concurrency |
 
 The API connects as `central_iam_runtime`: no owner, superuser or
 `BYPASSRLS` rights, and no direct access to audit tables. Never point the API

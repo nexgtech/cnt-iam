@@ -256,3 +256,71 @@ async def test_unreachable_database_is_not_ready(runtime_settings: Settings) -> 
         assert not await db.is_ready()
     finally:
         await db.close()
+
+
+def test_credential_limit_holds_for_concurrent_writers(
+    pg: PgInfo, superuser: psycopg.Connection[Any]
+) -> None:
+    """Migration 012: the trigger alone (no API lock) keeps at most two ACTIVE credentials
+    when two transactions insert at the same time."""
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    from psycopg.types.json import Jsonb  # noqa: PLC0415
+
+    app_id = uuid4()
+    insert = (
+        "INSERT INTO central_iam.application_credentials "
+        "(application_id, credential_type, kid, public_jwk, expires_at) "
+        "VALUES (%s, 'PUBLIC_JWK', %s, %s, now() + interval '30 days')"
+    )
+    jwk = Jsonb({"kty": "RSA", "n": "AQAB", "e": "AQAB"})
+    superuser.execute(
+        "INSERT INTO central_iam.applications (id, client_id, name, owner_reference, "
+        "application_type, client_auth_method, grant_types) VALUES (%s, %s, 'Race', 'team', "
+        "'WEB', 'PRIVATE_KEY_JWT', ARRAY['authorization_code'])",
+        (app_id, f"race-{app_id.hex[:12]}"),
+    )
+    superuser.execute(insert, (app_id, "k1", jwk))  # one ACTIVE already
+
+    first = psycopg.connect(pg.superuser_conninfo())
+    second = psycopg.connect(pg.superuser_conninfo())
+    outcome: dict[str, BaseException | None] = {}
+    try:
+        first.execute(insert, (app_id, "k2", jwk))  # holds the application row lock
+        second_pid = second.info.backend_pid
+
+        def write_second() -> None:
+            try:
+                second.execute(insert, (app_id, "k3", jwk))
+                second.commit()
+                outcome["error"] = None
+            except psycopg.Error as exc:
+                second.rollback()
+                outcome["error"] = exc
+
+        worker = threading.Thread(target=write_second)
+        worker.start()
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:  # wait until the second writer is blocked on the lock
+            row = superuser.execute(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s", (second_pid,)
+            ).fetchone()
+            if row and row[0] == "Lock":
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the second writer never waited for the first: no exclusive lock")
+        first.commit()
+        worker.join(timeout=10)
+    finally:
+        first.close()
+        second.close()
+
+    assert isinstance(outcome.get("error"), errors.CheckViolation)
+    active = superuser.execute(
+        "SELECT count(*) FROM central_iam.application_credentials "
+        "WHERE application_id = %s AND status = 'ACTIVE'",
+        (app_id,),
+    ).fetchone()
+    assert active == (2,)

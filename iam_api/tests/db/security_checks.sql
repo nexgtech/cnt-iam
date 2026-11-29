@@ -1,5 +1,5 @@
 -- Central IAM database security and integrity checks (DDD v3.0 §12).
--- Run as a superuser against a database where migrations/000-010 are applied:
+-- Run as a superuser against a database where all migrations are applied:
 --   psql -v ON_ERROR_STOP=1 -f tests/db/security_checks.sql
 -- Everything runs in one transaction that is rolled back; the database is left unchanged.
 -- Any failed check raises an exception and stops the run.
@@ -245,6 +245,11 @@ SELECT pg_temp.expect_error(
   $$INSERT INTO central_iam.application_credentials (application_id, credential_type, secret_digest, secret_key_version, expires_at)
     VALUES ('c0000000-0000-0000-0000-00000000000c', 'SECRET_DIGEST', decode(repeat('ab', 32), 'hex'), 1, now() + interval '30 days')$$,
   'credential type must match the client auth method');
+SELECT pg_temp.expect(
+  (SELECT p.prosrc ~ 'FROM central_iam\.applications WHERE id = NEW\.application_id FOR UPDATE'
+     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'central_iam' AND p.proname = 'validate_application_credential'),
+  'credential trigger locks the application exclusively (two-active limit holds under concurrency, 012)');
 SELECT pg_temp.expect_error(
   $$INSERT INTO central_iam.application_credentials (application_id, credential_type, kid, public_jwk, expires_at)
     VALUES ('c0000000-0000-0000-0000-00000000000c', 'PUBLIC_JWK', 'k1', '{"kty":"RSA","n":"x","e":"AQAB","d":"secret"}', now() + interval '30 days')$$,
