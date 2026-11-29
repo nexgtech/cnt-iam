@@ -123,7 +123,7 @@ async def audit(
     *,
     action: str,
     resource_type: str,
-    resource_id: UUID,
+    resource_id: UUID | None,
     before: dict[str, Any] | None = None,
     after: dict[str, Any] | None = None,
     outcome: Literal["SUCCESS", "FAILURE", "DENIED"] = "SUCCESS",

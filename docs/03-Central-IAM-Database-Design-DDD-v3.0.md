@@ -403,6 +403,7 @@ Fresh-install baseline in `iam_api/migrations/`, applied in order by a superuser
 | 10 | `010_functions_and_grants.sql` | `set_request_context`, `record_audit_event`, `record_auth_event`, `resolve_*` lookups, function ownership, all grants |
 | 11 | `011_idp_client_credentials.sql` | Customer-owned Entra apps: client ID, auth method, Vault secret reference, observed credential status (ADR-036). First forward script. |
 | 12 | `012_credential_limit_lock.sql` | The credential trigger locks the application `FOR UPDATE` (was `FOR SHARE`), so the two-active-credentials rule (ADR-025) holds when writers race. |
+| 13 | `013_audit_search.sql` | `search_audit_events()`, `SECURITY DEFINER`, owned by `central_iam_audit_reader`: the admin API's only read path to audit events, with an active-admin guard, a 93-day window and page limits (ADR-037). Grants role membership, so it runs with a DBA-level connection, like `000`. |
 
 **Applying scripts: `python -m app.ops.migrate`.** The runner keeps a checksummed history in `central_iam.schema_migrations` (created by `001`; append-only; no runtime access). On each run it applies only pending scripts and records each one as soon as it succeeds. It **refuses** if:
 - a recorded script was edited (SHA-256 mismatch);

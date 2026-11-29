@@ -10,7 +10,8 @@ Scripts are ``migrations/NNN_name.sql``, applied in numeric order. Each run:
 * applies new scripts and records each one immediately after it succeeds.
 
 Each script manages its own transaction (``BEGIN``/``COMMIT``). ``000_roles.sql``
-creates cluster roles and must run as a superuser/DBA; the rest run as the
+(cluster roles) and ``013_audit_search.sql`` (role membership, ADR-037) must run
+as a superuser/DBA; the rest run as the
 schema owner via ``SET LOCAL ROLE``, so the connecting user must be a
 superuser or a member of ``central_iam_owner`` (i.e. ``central_iam_migrator``).
 """

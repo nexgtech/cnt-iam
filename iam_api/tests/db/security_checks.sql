@@ -376,5 +376,42 @@ SELECT pg_temp.expect_error(
     VALUES ('k-early', 'vault:x', '{"kty":"RSA"}', 'ACTIVE', now(), now() + interval '1 hour')$$,
   'a key cannot sign within 24 h of publication');
 
+-- ---------------------------------------------------------------- audit search (013, ADR-037)
+RESET ROLE;
+SELECT pg_temp.expect(
+  (SELECT pg_get_userbyid(p.proowner) = 'central_iam_audit_reader' AND p.prosecdef
+          AND p.proconfig::text LIKE '%search_path=pg_catalog, central_iam%'
+     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'central_iam' AND p.proname = 'search_audit_events'),
+  'search_audit_events is SECURITY DEFINER, owned by the audit reader, search_path pinned');
+SELECT pg_temp.expect(NOT has_table_privilege('central_iam_runtime', 'central_iam.audit_events', 'SELECT'),
+  'runtime still cannot read audit_events directly');
+SELECT pg_temp.expect(has_function_privilege('central_iam_runtime', 'central_iam.search_audit_events(timestamptz, timestamptz, integer, uuid, uuid, text, text, uuid, text, uuid, timestamptz, uuid)', 'EXECUTE'),
+  'runtime may execute search_audit_events');
+SELECT pg_temp.expect(NOT has_function_privilege('central_iam_worker', 'central_iam.search_audit_events(timestamptz, timestamptz, integer, uuid, uuid, text, text, uuid, text, uuid, timestamptz, uuid)', 'EXECUTE'),
+  'search_audit_events is not executable through PUBLIC (worker has no access)');
+INSERT INTO central_iam.platform_admin_assignments (principal_id, admin_role, assignment_source, status)
+  VALUES ('ad000000-0000-0000-0000-0000000000ad', 'AUDITOR', 'BOOTSTRAP', 'ACTIVE');
+SET LOCAL ROLE central_iam_runtime;
+SELECT pg_temp.ctx(NULL, 'a1000000-0000-0000-0000-0000000000a1');
+SELECT pg_temp.expect_error(
+  $$SELECT * FROM central_iam.search_audit_events(now() - interval '1 day', now(), 10)$$,
+  'audit search refuses an actor who is not an active platform administrator');
+SELECT pg_temp.ctx(NULL, NULL);
+SELECT pg_temp.expect_error(
+  $$SELECT * FROM central_iam.search_audit_events(now() - interval '1 day', now(), 10)$$,
+  'audit search refuses a transaction with no actor');
+SELECT pg_temp.ctx(NULL, 'ad000000-0000-0000-0000-0000000000ad');
+SELECT pg_temp.expect((SELECT count(*) >= 0 FROM central_iam.search_audit_events(now() - interval '1 day', now() + interval '1 minute', 10)),
+  'an active platform administrator can search through the function');
+SELECT pg_temp.expect_error(
+  $$SELECT * FROM central_iam.search_audit_events(now() - interval '94 days', now(), 10)$$,
+  'audit search window is capped at 93 days');
+SELECT pg_temp.expect_error(
+  $$SELECT * FROM central_iam.search_audit_events(now() - interval '1 day', now(), 201)$$,
+  'audit search page size is capped at 200');
+SELECT pg_temp.expect_error($$SELECT * FROM central_iam.audit_events LIMIT 1$$,
+  'runtime direct SELECT on audit_events is still denied');
+
 \warn 'All database security checks passed.'
 ROLLBACK;

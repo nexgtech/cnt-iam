@@ -247,6 +247,26 @@ curl -s -X POST "http://localhost:8000/iam/api/v1/admin/tenants/$TENANT_ID/grant
   -d "{\"application_id\": \"$APP_ID\", \"resource_id\": \"$RESOURCE_ID\", \"scopes\": [\"metrics.read\", \"tenants.read\"]}"
 ```
 
+## Audit search (Sprint 1 step 8)
+
+`GET /iam/api/v1/admin/audit-events` searches the audit trail, newest first. Every admin role can use it, with the `audit.read` scope (SDD §13.3).
+
+| Parameter | Meaning |
+|---|---|
+| `from`, `to` | Time window with a timezone offset; default the last 24 hours; at most **93 days** |
+| `tenant_id`, `actor_principal_id`, `resource_id`, `correlation_id` | Exact match |
+| `action`, `resource_type` | Exact match, for example `action=tenant.create`, `resource_type=application` |
+| `outcome` | `SUCCESS`, `FAILURE` or `DENIED` |
+| `limit`, `cursor` | Page size 1–100; pass `next_cursor` back with the same filters |
+
+How it is protected (ADR-037):
+- The API's database role still **cannot read audit tables**. The only read path is `central_iam.search_audit_events()`, which runs as the separate `central_iam_audit_reader` role with a fixed query.
+- The function itself refuses any caller that isn't an **active platform administrator**, and enforces the window and page size, whatever code calls it.
+- **Every search is audited** (`audit.search`, with the filters and result count), so reading the trail leaves a trail.
+- Before/after state in events was allowlisted and redacted when written; secrets never appear.
+
+Authentication events (`auth_events`) are not searchable yet; they will get a similar function.
+
 ## Run with PostgreSQL and Redis
 
 From the repository root:
@@ -283,6 +303,7 @@ The DDL lives in `migrations/` as an ordered fresh-install baseline:
 | `010_functions_and_grants.sql` | Request context, audit/auth event functions, pre-tenant lookups, all grants |
 | `011_idp_client_credentials.sql` | Customer-owned Entra apps (ADR-036). First forward script |
 | `012_credential_limit_lock.sql` | Credential trigger locks the application exclusively, so the two-active limit holds under concurrency |
+| `013_audit_search.sql` | `search_audit_events()`: the admin API's only read path to audit events (ADR-037). **Needs a DBA-level connection** (it grants role membership); `apply_ddl.sh` already uses one |
 
 The API connects as `central_iam_runtime`: no owner, superuser or
 `BYPASSRLS` rights, and no direct access to audit tables. Never point the API

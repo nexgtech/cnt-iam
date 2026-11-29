@@ -58,6 +58,7 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 | ADR-034 | Single delivery roadmap (Blueprint) and single ADR register (this document) | Accepted |
 | ADR-035 | Local-only development signer for admin tokens until the token service exists (Sprint 1–2) | Accepted |
 | ADR-036 | Customer-owned Entra app registrations with a client secret held in Vault; Central IAM observes expiry and health | Accepted |
+| ADR-037 | Admin audit search through a `SECURITY DEFINER` function owned by the audit-reader role | Accepted |
 
 ---
 
@@ -346,6 +347,22 @@ The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's deliv
 - Rotation scheduling stays with each client; Central IAM enforces no interval.
 - Nothing can prevent an outage if nobody rotates an expiring secret, but Central IAM warns from 30 days out and names the tenant.
 - Migration `011` adds the columns. The Vault client, cache, retry, health-check job and alerts are Sprint 2 deliverables.
+
+### ADR-037 — Admin audit search through a function owned by the audit reader
+
+**Context.** The admin API must offer audit search to every platform role (SDD §13.3, Blueprint §9.4). But audit readers are separate least-privilege identities (SDD §10.4), the runtime role has no access to event tables (ADR-027), and the API connects only as `central_iam_runtime`. A second database login inside the API would break the single-runtime-role rule; granting the runtime `SELECT` on event tables would let any runtime code path read every tenant's audit trail.
+
+**Decision.**
+- Audit search uses one function, `central_iam.search_audit_events(...)`: `STABLE`, `SECURITY DEFINER`, owned by the `NOLOGIN` role `central_iam_audit_reader`, with `search_path` pinned. Its query is fixed (no dynamic SQL) and returns an allowlisted set of columns. Before/after state is already redacted when written (ADR-027).
+- The runtime role gets `EXECUTE` on this function only. It still has no privilege on event tables. `PUBLIC` has none.
+- Guards inside the function (defence in depth; the API also requires `audit.read` and an online admin check, ADR-029):
+  - the transaction's actor must hold an **ACTIVE, unexpired platform-admin assignment**, otherwise `insufficient_privilege`;
+  - a time window is required, at most **93 days**, so queries stay within a few monthly partitions;
+  - page size is 1–200, with keyset paging on (`occurred_at`, `id`) newest first.
+- **Every search is itself audited** (`audit.search`, with its filters) in the same transaction, so reading the audit trail leaves a trail.
+- Migration `013` adds the function. It makes `central_iam_owner` a member of `central_iam_audit_reader` (needed to hand over ownership, as `000` does for the writer and resolver) and lets the reader see platform-admin assignments for the guard. Because it changes role membership, **`013` runs with a DBA-level connection**, like `000`.
+
+**Consequences.** Auditors use the admin API without a second credential, and the runtime gains no table access to audit data. SIEM and export tooling keep using the `central_iam_audit_reader` login. Searching authentication events (`auth_events`) needs a similar function later.
 
 ---
 
