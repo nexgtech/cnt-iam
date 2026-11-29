@@ -1,5 +1,8 @@
 """Central IAM access-token validation (RFC 9068 profile, ADR-024, SDD §7.4)."""
 
+import base64
+import binascii
+import json
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -16,6 +19,30 @@ ACCEPTED_TYP = frozenset({"at+jwt", "application/at+jwt"})
 CLOCK_SKEW_SECONDS = 60
 MAX_LIFETIME_SECONDS = 900  # platform maximum for access tokens (ADR-024)
 REQUIRED_CLAIMS = ("iss", "sub", "aud", "exp", "iat", "jti", "client_id", "tenant_id", "scope")
+
+
+def _reject_duplicate_members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    names = [name for name, _ in pairs]
+    if len(names) != len(set(names)):
+        raise ValueError("duplicate member name")
+    return dict(pairs)
+
+
+def _has_duplicate_members(token: str) -> bool:
+    """Whether the header or payload JSON repeats a member name.
+
+    JSON parsers disagree on duplicates (first vs last wins); RFC 7515 §4 allows
+    rejecting them, and we do, so no two parsers can read one token differently.
+    """
+    try:
+        for segment in token.split(".")[:2]:
+            raw = base64.urlsafe_b64decode(segment + "=" * (-len(segment) % 4))
+            json.loads(raw, object_pairs_hook=_reject_duplicate_members)
+    except ValueError:
+        return True
+    except (binascii.Error, TypeError):
+        return False  # not decodable: PyJWT reports it as malformed
+    return False
 
 
 class InvalidTokenError(Exception):
@@ -67,6 +94,8 @@ class AccessTokenValidator:
             header = jwt.get_unverified_header(token)
         except jwt.PyJWTError as exc:
             raise InvalidTokenError("malformed token") from exc
+        if _has_duplicate_members(token):
+            raise InvalidTokenError("duplicate JSON member names in header or payload")
         if header.get("alg") != ALGORITHM:
             raise InvalidTokenError(f"algorithm {header.get('alg')!r} not allowed")
         if str(header.get("typ", "")).lower() not in ACCEPTED_TYP:

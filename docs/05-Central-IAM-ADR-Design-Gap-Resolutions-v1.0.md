@@ -59,6 +59,7 @@ ADR numbering follows the original System Design register (ADR-001 to ADR-015). 
 | ADR-035 | Local-only development signer for admin tokens until the token service exists (Sprint 1–2) | Accepted |
 | ADR-036 | Customer-owned Entra app registrations with a client secret held in Vault; Central IAM observes expiry and health | Accepted |
 | ADR-037 | Admin audit search through a `SECURITY DEFINER` function owned by the audit-reader role | Accepted |
+| ADR-038 | JWT/JOSE library: PyJWT for all parsing and verification; Vault-signed compact JWS; client-assertion profile | Accepted |
 
 ---
 
@@ -364,6 +365,38 @@ The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's deliv
 
 **Consequences.** Auditors use the admin API without a second credential, and the runtime gains no table access to audit data. SIEM and export tooling keep using the `central_iam_audit_reader` login. Searching authentication events (`auth_events`) needs a similar function later.
 
+### ADR-038 — JWT/JOSE library and token profiles (Sprint 1 library review)
+
+**Context.** The Sprint 1 exit gate requires the OAuth/OIDC library choice to be reviewed against ADR-024, ADR-025 and ADR-032. The service already uses PyJWT for access-token validation. Private signing keys live in Vault transit (ADR-024), which no JWT library can sign with directly.
+
+**Review (PyJWT 2.15.1 with `cryptography` 50.0.2, 29 November 2026).** Hostile tokens were built with the raw JWS API, as an attacker would build them, and decoded with the service's settings:
+
+| Attack or edge case | Result |
+|---|---|
+| `alg: none`; HS256 signed with the RSA public key (algorithm confusion) | Rejected (explicit `algorithms=["RS256"]`; PyJWT also refuses a PEM as an HMAC secret) |
+| `aud` as a list, even one containing our audience | Rejected (`strict_aud`) |
+| `iss` as a list, a prefix or a suffix of the issuer (CVE-2024-53861 class) | Rejected |
+| Unknown `crit` extension; RFC 7797 `b64: false` | Rejected |
+| `nbf` in the future; expired beyond the 60 s skew | Rejected |
+| Float or string `exp`/`iat` | Float `exp` passes the library, rejected by the service's integer check |
+| Duplicate JSON member names | The library takes the last value; the service now **rejects duplicates** in header and payload, so no two parsers can read one token differently (RFC 7515 §4) |
+
+These are pinned as library-contract tests (`tests/unit/test_jwt_library_contract.py`), so an upgrade that changes any of them fails the quality gate. `pip-audit` in the gate covers published vulnerabilities.
+
+**Decision.**
+- **PyJWT (`pyjwt[crypto]` ≥ 2.15.1) does all JWT parsing and verification**, for access tokens, client assertions, ID-token hints and logout tokens. No hand-written JOSE parsing.
+- **Verification profile for tokens Central IAM issues** (already implemented): header checks before any key lookup (`alg` exactly RS256; `typ` `at+jwt`; no `jku`, `x5u`, `jwk` or `x5c`; duplicate members rejected); key chosen only by `kid` from Central IAM's own key table, with one refresh for an unknown `kid`; `strict_aud`; required claims; 60 s skew; integer timestamps; lifetime at most 15 minutes.
+- **Signing (Sprint 2, token service).** The service builds the compact JWS itself, with a header fixed in code (`alg` RS256, `typ`, `kid` of the ACTIVE key) and a payload serialized with fixed JSON settings. Vault transit signs the signing input (`hash_algorithm=sha2-256`, `signature_algorithm=pkcs1v15`, `marshaling_algorithm=jws`). **Every issued token is then verified with PyJWT against the active public key before it is returned**, failing closed. Building the signing input is serialization only; nothing is parsed by hand.
+- **Client-assertion profile (`private_key_jwt`, RFC 7523, Sprint 2).** ADR-024's "exactly RS256" covers tokens Central IAM **issues**. For client assertions:
+  - accepted algorithms are RS256/384/512, PS256/384/512 and ES256/384/512, matching the key types accepted at registration; if the registered JWK has an `alg`, only that algorithm;
+  - the key is chosen by `kid` among the application's ACTIVE `PUBLIC_JWK` credentials only; token-supplied keys are rejected;
+  - `iss` = `sub` = `client_id`; `aud` is exactly the issuer string (`strict_aud`; lists are rejected, per ADR-025);
+  - `exp` is required, and `exp − iat` ≤ 300 s;
+  - `jti` is required and recorded in Redis until expiry. Reuse is rejected, and **Redis being unavailable rejects the assertion** (fail closed);
+  - duplicate JSON members are rejected, as for access tokens.
+
+**Consequences.** One library, with a tested contract, for everything that parses tokens. Signing stays inside Vault, with every token self-checked before release. The client-assertion rules above are binding for the Sprint 2 token endpoint.
+
 ---
 
 ## 3. Pre-implementation verification gates
@@ -375,4 +408,4 @@ The Blueprint's sprint plan (§20) is the only delivery roadmap. The BRD's deliv
 | Database roles, grants and `SECURITY DEFINER` audit functions verified under the runtime role (ADR-027) | Database + security | Sprint 0 exit. **Passed** (`verify_ddl.sh`, 58 checks) |
 | Partition runway ≥ 12 months (ADR-028) | Database engineering | Sprint 0 exit. **Passed** (399 days) |
 | Partition maintenance job and runway alerts running (ADR-028) | Platform operations | Before the first shared environment |
-| OAuth/OIDC library selection reviewed against ADR-024/025/032 (RS256, `at+jwt`, `private_key_jwt` audience rule, RFC 9207, back-channel logout) | Security architecture | Sprint 1 exit |
+| OAuth/OIDC library selection reviewed against ADR-024/025/032 (RS256, `at+jwt`, `private_key_jwt` audience rule, RFC 9207, back-channel logout) | Security architecture | Sprint 1 exit. **Passed 29 November 2026** (ADR-038) |
