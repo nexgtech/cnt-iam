@@ -408,3 +408,40 @@ async def change_status(
     after = await get_grant(conn, grant_id)
     assert after is not None  # noqa: S101 - row was locked above
     return before, after
+
+
+# ---------------------------------------------------------------- authorization decision
+
+
+async def requested_grants_approved(
+    conn: Connection,
+    application_id: UUID,
+    resources: list[str] | tuple[str, ...],
+    api_scopes: list[str] | tuple[str, ...],
+) -> bool:
+    """SDD §3.2 checks 8-10 for an authorization request in the tenant in context.
+
+    Every requested resource is ACTIVE with an APPROVED grant for the application,
+    and every API scope is an APPROVED scope grant on an ACTIVE scope under one of
+    them. Tenant, application and access state are checked by the caller.
+    """
+    if not resources:
+        return not api_scopes
+    rows = await (
+        await conn.execute(
+            "SELECT r.audience, ARRAY(SELECT s.scope_value "
+            "  FROM central_iam.application_scope_grants sg "
+            "  JOIN central_iam.oauth_scopes s ON s.id = sg.scope_id "
+            "  WHERE sg.application_resource_grant_id = g.id AND sg.status = 'APPROVED' "
+            "  AND s.status = 'ACTIVE') AS scopes "
+            "FROM central_iam.application_resource_grants g "
+            "JOIN central_iam.api_resources r ON r.id = g.resource_id "
+            "WHERE g.application_id = %s AND g.status = 'APPROVED' AND r.status = 'ACTIVE' "
+            "AND r.audience = ANY(%s)",
+            (application_id, list(resources)),
+        )
+    ).fetchall()
+    if {r["audience"] for r in rows} != set(resources):
+        return False
+    granted = {scope for r in rows for scope in r["scopes"]}
+    return all(scope in granted for scope in api_scopes)

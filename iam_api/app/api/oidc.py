@@ -32,6 +32,7 @@ from app.domains.federation.entra import (
 )
 from app.protocol.authorize import (
     AuthorizeRequest,
+    TenantRoute,
     error_redirect,
     resolve_key_or_email,
     resolve_tenant,
@@ -52,6 +53,20 @@ from app.protocol.callback import (
 )
 from app.protocol.errors import AuthorizeError, ClientRequestError
 from app.protocol.pages import error_page, organization_page, signed_in_page
+from app.protocol.sso import (
+    SSO_COOKIE,
+    Authentication,
+    Established,
+    Refused,
+    ReusedSession,
+    ReuseRefusal,
+    authentication_time,
+    establish_session,
+    evaluate_reuse,
+    forces_reauthentication,
+    resolve_session_tenant,
+    satisfies_max_age,
+)
 from app.protocol.transactions import (
     TRANSACTION_COOKIE,
     TRANSACTION_TTL_SECONDS,
@@ -143,10 +158,18 @@ async def authorize(request: Request) -> Response:
             tenant_id = await resolve_tenant(
                 conn, tenant_hint=req.tenant_hint, login_hint=req.login_hint
             )
+            sso_cookie = request.cookies.get(SSO_COOKIE)
+            if tenant_id is None and sso_cookie:
+                # ADR-021: an explicit hint wins; otherwise the browser's SSO session routes.
+                tenant_id = await resolve_session_tenant(conn, sso_cookie)
         except AuthorizeError as exc:
             return _redirect_error(request, redirect_ctx, exc)
     record = _record(req)
     if tenant_id is None:
+        if req.prompt == "none":
+            return _redirect_error(
+                request, record, AuthorizeError("login_required", "The user must sign in.")
+            )
         return await _ask_for_organization(request, record)
     return await _go_upstream(request, record, tenant_id, cookie=None)
 
@@ -214,14 +237,42 @@ def _origin(url: str) -> str:
 async def _go_upstream(
     request: Request, record: dict[str, Any], tenant_id: UUID, *, cookie: str | None
 ) -> Response:
-    """Tenant checks, transaction, and the redirect to the tenant's Entra directory."""
-    settings = _settings(request)
+    """Tenant checks, then SSO reuse (ADR-016) or the redirect to Entra."""
     database: Database = request.app.state.database
+    meta = AuditMeta.from_request(request)
     try:
         async with database.tenant_transaction(tenant_id) as conn:
-            route = await tenant_route(conn, tenant_id, UUID(record["application_id"]))
+            route = await tenant_route(
+                conn,
+                tenant_id,
+                UUID(record["application_id"]),
+                resources=record["resources"],
+                scopes=record["scopes"],
+            )
+            reuse = await _try_reuse(conn, request, record, route, meta)
     except AuthorizeError as exc:
         return _redirect_error(request, record, exc)
+    if isinstance(reuse, ReusedSession):
+        return _signed_in(request, record, reuse=reuse)
+    if record.get("prompt") == "none":
+        # OIDC Core §3.1.2.1: never show UI; say what the user would have to do.
+        action = reuse.action if reuse is not None else ReuseRefusal.LOGIN
+        return _redirect_error(
+            request, record, AuthorizeError(action.value, "The user must sign in again.")
+        )
+    return await _redirect_upstream(request, record, tenant_id, route, cookie=cookie)
+
+
+async def _redirect_upstream(
+    request: Request,
+    record: dict[str, Any],
+    tenant_id: UUID,
+    route: TenantRoute,
+    *,
+    cookie: str | None,
+) -> Response:
+    """Store the transaction and send the browser to the tenant's Entra directory."""
+    settings = _settings(request)
     entra_client_id = route.entra_client_id or settings.entra_platform_client_id
     if entra_client_id is None:
         logger.error("no Entra client configured for the platform app (ENTRA_PLATFORM_CLIENT_ID)")
@@ -285,7 +336,9 @@ async def _go_upstream(
             {"id_token": {"acrs": {"essential": True, "value": acrs_context}}},
             separators=(",", ":"),
         )
-    if record.get("prompt") == "login":
+    if forces_reauthentication(record):
+        # prompt=login, or max_age the SSO session could not meet: Entra must
+        # re-authenticate so the completion time proves freshness (SDD §5.3).
         params["prompt"] = "login"
     if record.get("max_age") is not None:
         params["max_age"] = str(record["max_age"])
@@ -347,7 +400,6 @@ def _finish(request: Request, record: dict[str, Any], error: AuthorizeError) -> 
 async def _complete_sign_in(
     request: Request, record: dict[str, Any], code: str, cookie: str
 ) -> Response:
-    settings = _settings(request)
     database: Database = request.app.state.database
     tenant_id = UUID(record["tenant_id"])
     idp_id = UUID(record["identity_provider_id"])
@@ -372,7 +424,10 @@ async def _complete_sign_in(
     identity = upstream
 
     level = assurance_level(identity, dict(idp["assurance_context_map"] or {}))
+    now = int(time.time())
+    auth_time, source = authentication_time(identity, record, now)
     meta = AuditMeta.from_request(request)
+    established: Established | None = None
     async with database.tenant_transaction(tenant_id) as conn:
         if level < required_level(str(policy.get("minimum_assurance", "MFA"))):
             outcome: SignedInUser | Denied = Denied("insufficient_assurance")
@@ -385,29 +440,143 @@ async def _complete_sign_in(
                 policy=policy,
                 application_id=UUID(record["application_id"]),
             )
-        await _record_sign_in(conn, record, idp_id, outcome, level, meta)
-    if isinstance(outcome, Denied):
-        logger.info("sign-in denied", extra={"reason": outcome.code})
+        if isinstance(outcome, SignedInUser) and not satisfies_max_age(
+            record.get("max_age"), auth_time, source, now
+        ):
+            outcome = Denied("stale_authentication", outcome.principal_id)
+        if isinstance(outcome, SignedInUser):
+            established = await establish_session(
+                conn,
+                tenant_id=tenant_id,
+                user=outcome,
+                authn=Authentication(
+                    identity_provider_id=idp_id,
+                    level=level,
+                    auth_time=auth_time,
+                    auth_time_source=source,
+                    acrs=identity.acrs,
+                    amr=identity.amr,
+                ),
+                policy=policy,
+                presented_cookie=request.cookies.get(SSO_COOKIE),
+            )
+        await _record_sign_in(conn, record, idp_id, outcome, level, meta, established)
+    if isinstance(outcome, Denied) or established is None:
+        logger.info("sign-in denied", extra={"reason": getattr(outcome, "code", "unknown")})
         return _finish(
             request,
             record,
             AuthorizeError("access_denied", "You don't have access to this application."),
         )
-    if not settings.is_local:
-        # SSO session and authorization code (step 5, Sprint 3) are not built yet.
+    response = _signed_in(
+        request,
+        record,
+        reuse=None,
+        user=(outcome, identity, level),
+        session="rotated" if established.rotated else "created",
+    )
+    _set_sso_cookie(response, established)
+    response.delete_cookie(TRANSACTION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    return response
+
+
+def _set_sso_cookie(response: Response, established: Established) -> None:
+    # __Host-: Secure, Path=/, no Domain (ADR-016). Never logged.
+    response.set_cookie(
+        SSO_COOKIE,
+        established.cookie,
+        max_age=established.max_age_seconds,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="lax",
+    )
+
+
+def _signed_in(
+    request: Request,
+    record: dict[str, Any],
+    *,
+    reuse: ReusedSession | None,
+    user: tuple[SignedInUser, EntraIdentity, AssuranceLevel] | None = None,
+    session: str = "reused",
+) -> Response:
+    """The end of a successful sign-in, until authorization codes exist (Sprint 3)."""
+    if not _settings(request).is_local:
         return _finish(
             request, record, AuthorizeError("temporarily_unavailable", "Please try again later.")
         )
-    response = signed_in_page(
+    if reuse is not None:
+        return signed_in_page(
+            display_name=reuse.display_name,
+            email=reuse.email,
+            principal_id=str(reuse.principal_id),
+            assurance_level=reuse.level.name,
+            is_guest=reuse.is_guest,
+            jit_created=False,
+            session=session,
+        )
+    assert user is not None  # noqa: S101 - one of reuse / user is always given
+    signed_in, identity, level = user
+    return signed_in_page(
         display_name=identity.name,
         email=identity.email,
-        principal_id=str(outcome.principal_id),
+        principal_id=str(signed_in.principal_id),
         assurance_level=level.name,
         is_guest=identity.is_guest,
-        jit_created=outcome.jit_created,
+        jit_created=signed_in.jit_created,
+        session=session,
     )
-    response.delete_cookie(TRANSACTION_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-    return response
+
+
+async def _try_reuse(
+    conn: Any,
+    request: Request,
+    record: dict[str, Any],
+    route: TenantRoute,
+    meta: AuditMeta,
+) -> ReusedSession | Refused | None:
+    """Evaluate the browser's SSO session for this request (ADR-016); None if none applies."""
+    cookie = request.cookies.get(SSO_COOKIE)
+    if not cookie or record.get("prompt") == "login" or record.get("max_age") == 0:
+        return None
+    result = await evaluate_reuse(
+        conn,
+        cookie=cookie,
+        application_id=UUID(record["application_id"]),
+        identity_provider_id=route.identity_provider_id,
+        required=required_level(route.minimum_assurance),
+        max_age=record.get("max_age"),
+        now=int(time.time()),
+    )
+    if isinstance(result, ReusedSession):
+        await _auth_event(
+            conn,
+            meta,
+            event_type="SSO_REUSE",
+            outcome="SUCCESS",
+            failure_code=None,
+            principal_id=result.principal_id,
+            identity_provider_id=route.identity_provider_id,
+            application_id=UUID(record["application_id"]),
+            level=result.level,
+            metadata={"sid_present": True},
+        )
+    elif result.principal_id is not None:
+        await _auth_event(
+            conn,
+            meta,
+            event_type="SSO_REUSE",
+            # Only lost access is a denial; stale or low assurance just re-authenticates.
+            outcome="DENIED" if result.action is ReuseRefusal.DENIED else "FAILURE",
+            failure_code=result.code,
+            principal_id=result.principal_id,
+            identity_provider_id=route.identity_provider_id,
+            application_id=UUID(record["application_id"]),
+            level=None,
+            metadata={},
+        )
+    return result
 
 
 async def _upstream_identity(
@@ -467,6 +636,7 @@ async def _record_sign_in(
     outcome: "SignedInUser | Denied",
     level: AssuranceLevel,
     meta: AuditMeta,
+    established: Established | None,
 ) -> None:
     """Auth event (and, for a JIT membership, an audit event) in the same transaction (ADR-027)."""
     principal = outcome.principal_id
@@ -489,20 +659,52 @@ async def _record_sign_in(
                 meta.user_agent,
             ),
         )
-    denied = isinstance(outcome, Denied)
+    await _auth_event(
+        conn,
+        meta,
+        event_type="LOGIN",
+        outcome="DENIED" if isinstance(outcome, Denied) else "SUCCESS",
+        failure_code=outcome.code if isinstance(outcome, Denied) else None,
+        principal_id=principal,
+        identity_provider_id=idp_id,
+        application_id=UUID(record["application_id"]),
+        level=level,
+        metadata={
+            "jit_created": isinstance(outcome, SignedInUser) and outcome.jit_created,
+            "sso_session": (
+                None if established is None else ("rotated" if established.rotated else "created")
+            ),
+        },
+    )
+
+
+async def _auth_event(
+    conn: Any,
+    meta: AuditMeta,
+    *,
+    event_type: str,
+    outcome: str,
+    failure_code: str | None,
+    principal_id: UUID | None,
+    identity_provider_id: UUID,
+    application_id: UUID,
+    level: AssuranceLevel | None,
+    metadata: dict[str, Any],
+) -> None:
     await conn.execute(
-        "SELECT central_iam.record_auth_event(p_event_type => 'LOGIN', p_outcome => %s, "
+        "SELECT central_iam.record_auth_event(p_event_type => %s, p_outcome => %s, "
         "p_failure_code => %s, p_principal_id => %s, p_identity_provider_id => %s, "
         "p_application_id => %s, p_assurance_level => %s, p_event_metadata => %s, "
         "p_correlation_id => %s, p_source_ip => %s::inet, p_user_agent => %s)",
         (
-            "DENIED" if denied else "SUCCESS",
-            outcome.code if isinstance(outcome, Denied) else None,
-            principal,
-            idp_id,
-            UUID(record["application_id"]),
-            level.name,
-            Jsonb({"jit_created": isinstance(outcome, SignedInUser) and outcome.jit_created}),
+            event_type,
+            outcome,
+            failure_code,
+            principal_id,
+            identity_provider_id,
+            application_id,
+            level.name if level is not None else None,
+            Jsonb(metadata),
             meta.correlation_id,
             meta.source_ip,
             meta.user_agent,

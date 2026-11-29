@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from uuid import UUID
 
 from app.core.database import Connection
+from app.domains.grants.service import requested_grants_approved
 from app.protocol.errors import AuthorizeError, ClientRequestError
 
 OIDC_SCOPES = frozenset({"openid", "profile", "email"})
@@ -201,7 +202,7 @@ async def validate_request(
         raise AuthorizeError("invalid_request", "nonce is required with openid.")
 
     resources = tuple(dict.fromkeys(v for k, v in query if k == "resource"))
-    api_scopes = [s for s in scopes if s not in OIDC_SCOPES]
+    api_scopes = api_scopes_of(scopes)
     await _check_resources(conn, resources, api_scopes)
 
     prompt = get("prompt")
@@ -215,9 +216,6 @@ async def validate_request(
         max_age = int(max_age_raw)
     login_hint, tenant_hint = _hints(get("login_hint"), get("tenant_hint"))
 
-    if prompt == "none":
-        # No SSO session can satisfy prompt=none yet (sessions arrive in step 5).
-        raise AuthorizeError("login_required", "The user must sign in.")
     return AuthorizeRequest(
         client=client,
         state=state,
@@ -351,8 +349,21 @@ class TenantRoute:
     assurance_context_map: dict[str, Any]
 
 
-async def tenant_route(conn: Connection, tenant_id: UUID, application_id: UUID) -> TenantRoute:
-    """Tenant ACTIVE, application access ACTIVE and unexpired, one ACTIVE IdP (SDD §4.1).
+def api_scopes_of(scopes: list[str] | tuple[str, ...]) -> list[str]:
+    """The requested scopes that belong to API resources (not OIDC scopes)."""
+    return [s for s in scopes if s not in OIDC_SCOPES]
+
+
+async def tenant_route(
+    conn: Connection,
+    tenant_id: UUID,
+    application_id: UUID,
+    *,
+    resources: list[str] | tuple[str, ...] = (),
+    scopes: list[str] | tuple[str, ...] = (),
+) -> TenantRoute:
+    """Tenant ACTIVE, application access ACTIVE and unexpired, resource and scope grants
+    APPROVED, one ACTIVE IdP (SDD §3.2, §4.1). Used for fresh sign-in and SSO reuse.
 
     Must run in a transaction whose tenant context is ``tenant_id``.
 
@@ -374,6 +385,10 @@ async def tenant_route(conn: Connection, tenant_id: UUID, application_id: UUID) 
     if row is None or row["tenant_status"] != "ACTIVE" or not row["access_ok"]:
         raise AuthorizeError(
             "access_denied", "The application is not available for your organization."
+        )
+    if not await requested_grants_approved(conn, application_id, resources, api_scopes_of(scopes)):
+        raise AuthorizeError(
+            "access_denied", "The application is not allowed to request this access."
         )
     idps = await (
         await conn.execute(

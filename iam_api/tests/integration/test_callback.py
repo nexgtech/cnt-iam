@@ -524,9 +524,15 @@ async def test_codes_and_tokens_are_not_logged(
     redirect, cookie = await start(env, w)
     code, state = env.entra.user_signs_in(redirect, oid=oid)
     with caplog.at_level("DEBUG"):
-        assert (await callback(env, cookie, code=code, state=state)).status_code == 200
+        response = await callback(env, cookie, code=code, state=state)
+        assert response.status_code == 200
     # The test client's own request line (httpx, to the app) is not an app log.
     records = [r for r in caplog.records if not (r.name == "httpx" and CALLBACK in r.getMessage())]
     text = json.dumps([{**r.__dict__, "msg": r.getMessage()} for r in records], default=str)
-    for secret in (code, cookie, "entra-secret-v1", "eyJ"):
+    sso = next(
+        h.split(";")[0].split("=", 1)[1]
+        for h in response.headers.get_list("set-cookie")
+        if h.startswith("__Host-iam_sso=")
+    )
+    for secret in (code, cookie, sso, "entra-secret-v1", "eyJ"):
         assert secret not in text

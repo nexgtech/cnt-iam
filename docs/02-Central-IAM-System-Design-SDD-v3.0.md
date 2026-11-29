@@ -417,6 +417,8 @@ The level is exposed downstream as `acr` = `urn:central-iam:assurance:<level>` i
 ### 5.3 Freshness and step-up
 
 - Freshness uses validated `auth_time` when present. When Central IAM forced re-authentication (`prompt=login` or `max_age=0` upstream) and the upstream ID token `iat` falls within the transaction window, the transaction completion time is the authentication time.
+- Whenever a request with `max_age` (or `prompt=login`) goes upstream, Central IAM sends `prompt=login` to Entra, so the completion time can serve as the authentication time.
+- Each SSO session records how its `auth_time` was established (`auth_time_source`, DDD): `UPSTREAM_CLAIM` (validated `auth_time` claim), `FORCED_REAUTH` (the rule above) or `TOKEN_ISSUED` (only the upstream `iat` is known; Entra may have reused its own older session). **A `TOKEN_ISSUED` time never satisfies `max_age` or a freshness policy**: such a request re-authenticates upstream. If the upstream `auth_time` claim itself is older than the request's `max_age`, the sign-in is refused (`stale_authentication`).
 - Client `max_age` and tenant/application freshness policy are enforced against the SSO session's authentication time. When freshness or level is insufficient, Central IAM re-authenticates upstream with the required authentication context instead of reusing the SSO session.
 - Step-up updates the SSO session's assurance and authentication time and rotates the SSO cookie.
 
@@ -644,7 +646,10 @@ Rules:
   Otherwise Central IAM re-authenticates upstream, with step-up if needed.
 - **`prompt=none`** returns `login_required`, `interaction_required` or `access_denied` to the redirect URI instead of showing UI. **`prompt=login`** always re-authenticates upstream.
 - An application session never outlives its SSO session. Revoking an SSO session revokes all its application sessions and refresh families.
-- One browser holds at most one SSO session per tenant. Signing in to another tenant creates a separate SSO session.
+- One browser holds at most one SSO session per tenant. Signing in to another tenant creates a separate SSO session. The browser holds a single `__Host-iam_sso` cookie, so it points at its latest session; an earlier session in another tenant is left to expire. Signing in as a different user in the same tenant revokes the browser's previous session (`replaced_by_another_sign_in`).
+- **Routing and reuse order (ADR-021).** An explicit `tenant_hint` or verified `login_hint` domain routes first; otherwise the SSO cookie's tenant does. The session is looked up by cookie digest inside the routed tenant's transaction, so a session from another tenant is never found. Reuse slides the idle expiry (never past the absolute expiry) and records an `SSO_REUSE` auth event; it does not rotate the cookie.
+- **What reuse re-checks:** session active and unexpired; the same identity provider is still the tenant's ACTIVE one; principal and membership ACTIVE and unexpired; guest policy (a session without its external identity is refused); assignment if required; the §3.2 tenant, access and resource/scope grant checks (the same `tenant_route` decision a fresh sign-in uses); assurance level; `max_age`. `SSO_REUSE` auth events are `DENIED` only when the user lost access; stale or low-assurance sessions are `FAILURE` and re-authenticate. The JIT app role (ADR-020) is re-checked on every **upstream** authentication, so a reused session relies on the last one, bounded by the session lifetime.
+- **`prompt=none` mapping:** no usable session, expired or stale → `login_required`; assurance too low → `interaction_required`; the user lost access → `access_denied`. It never shows the organization page.
 
 Composite foreign keys keep SSO sessions, application sessions, memberships and tenant access in the same tenant and principal.
 

@@ -206,7 +206,7 @@ async def _existing_user(
         return Denied("missing_app_role", principal_id)
     if row["membership_status"] != "ACTIVE" or row["membership_expired"]:
         return Denied("membership_inactive", principal_id)
-    if not await _assigned_if_required(conn, application_id, row["membership_id"]):
+    if not await assigned_if_required(conn, application_id, row["membership_id"]):
         return Denied("not_assigned", principal_id)
     await conn.execute(
         "UPDATE central_iam.external_identities SET last_authenticated_at = now(), "
@@ -224,9 +224,8 @@ async def _existing_user(
     return SignedInUser(principal_id, row["membership_id"], jit_created=False)
 
 
-async def _assigned_if_required(
-    conn: Connection, application_id: UUID, membership_id: UUID
-) -> bool:
+async def assigned_if_required(conn: Connection, application_id: UUID, membership_id: UUID) -> bool:
+    """True unless the app requires assignment and this membership has none (ADR-030)."""
     row = await (
         await conn.execute(
             "SELECT NOT a.assignment_required OR EXISTS ("

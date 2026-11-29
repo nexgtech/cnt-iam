@@ -164,6 +164,16 @@ async def test_api_scope_must_belong_to_the_resource(
         headers=env.admin,
     )
     audience = created.json()["audience"]
+    approved = await env.api.client.post(
+        f"/iam/api/v1/admin/tenants/{w.tenant_id}/grants",
+        json={
+            "application_id": w.app["id"],
+            "resource_id": created.json()["id"],
+            "scopes": ["orders.read"],
+        },
+        headers=env.admin,
+    )
+    assert approved.status_code == 201, approved.text
     ok = await env.api.client.get(
         AUTHORIZE,
         params=params(w, tenant_hint=w.tenant_key, scope="openid orders.read", resource=audience),

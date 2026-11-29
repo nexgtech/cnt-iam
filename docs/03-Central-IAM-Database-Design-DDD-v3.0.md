@@ -174,7 +174,7 @@ Validate the document against a versioned JSON schema in the service layer befor
 **`application_scope_grants`** (tenant): `id`, `tenant_id`, `application_resource_grant_id`, `resource_id`, `scope_id`, `status`. Composite FK `(tenant_id, application_resource_grant_id, resource_id)` → `application_resource_grants` and `(resource_id, scope_id)` → `oauth_scopes(resource_id, id)`. This guarantees the scope belongs to the granted resource.
 
 **`sso_sessions`** (tenant):
-- Columns: `id`, `tenant_id`, `principal_id`, `membership_id`, `identity_provider_id`, `sid` (unique random public identifier used in tokens), `cookie_digest` (SHA-256 of the cookie value; unique), `status` ∈ {`ACTIVE`,`REVOKED`,`EXPIRED`}, `authenticated_at`, `auth_time`, `assurance_level`, `acr`, `amr`, `authn_context`, `last_seen_at`, `idle_expires_at`, `absolute_expires_at`, `revoked_at`, `revocation_reason`.
+- Columns: `id`, `tenant_id`, `principal_id`, `membership_id`, `identity_provider_id`, `sid` (unique random public identifier used in tokens), `cookie_digest` (SHA-256 of the cookie value; unique), `status` ∈ {`ACTIVE`,`REVOKED`,`EXPIRED`}, `authenticated_at`, `auth_time`, `auth_time_source` ∈ {`UPSTREAM_CLAIM`,`FORCED_REAUTH`,`TOKEN_ISSUED`} (015; only the first two prove freshness, SDD §5.3), `assurance_level`, `acr`, `amr`, `authn_context`, `last_seen_at`, `idle_expires_at`, `absolute_expires_at`, `revoked_at`, `revocation_reason`.
 - Composite FK `(tenant_id, membership_id, principal_id)` → `tenant_memberships`.
 
 **`application_sessions`** (tenant; replaces `sessions`):
@@ -406,6 +406,7 @@ Fresh-install baseline in `iam_api/migrations/`, applied in order by a superuser
 | 11 | `011_idp_client_credentials.sql` | Customer-owned Entra apps: client ID, auth method, Vault secret reference, observed credential status (ADR-036). First forward script. |
 | 12 | `012_credential_limit_lock.sql` | The credential trigger locks the application `FOR UPDATE` (was `FOR SHARE`), so the two-active-credentials rule (ADR-025) holds when writers race. |
 | 13 | `013_audit_search.sql` | `search_audit_events()`, `SECURITY DEFINER`, owned by `central_iam_audit_reader`: the admin API's only read path to audit events, with an active-admin guard, a 93-day window and page limits (ADR-037). Grants role membership, so it runs with a DBA-level connection, like `000`. |
+| 15 | `015_sso_auth_time_source.sql` | `sso_sessions.auth_time_source`: how `auth_time` was established. `TOKEN_ISSUED` (the default) never satisfies `max_age` (SDD §5.3). |
 
 **Applying scripts: `python -m app.ops.migrate`.** The runner keeps a checksummed history in `central_iam.schema_migrations` (created by `001`; append-only; no runtime access). On each run it applies only pending scripts and records each one as soon as it succeeds. It **refuses** if:
 - a recorded script was edited (SHA-256 mismatch);

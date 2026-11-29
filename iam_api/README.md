@@ -141,7 +141,7 @@ Secrets, signing keys and certificates live in Azure Key Vault. Central IAM read
 1. **Client and redirect URI first.** Unknown, inactive or `SERVICE` clients, and any `redirect_uri` that isn't registered exactly, get an error page and **never a redirect** (NATIVE loopback URIs may use any port, RFC 8252). Repeated `client_id` or `redirect_uri` is refused.
 2. **Then the request**, with errors returned to the app as `error`, `state` and `iss` (RFC 9207): `response_type=code`; PKCE `S256` (always); `state`; `nonce` with `openid`; scopes are OIDC scopes plus scopes of the requested `resource` APIs (RFC 8707); no `offline_access`; `prompt` `none` or `login` (`none` answers `login_required` until SSO sessions exist); numeric `max_age`; no repeated parameters.
 3. **Organization** (ADR-021): `tenant_hint` (tenant key), else the `login_hint` email's **verified** domain, else an organization page asking for a work email or organization key. Unknown, unverified and inactive organizations all get the same answer.
-4. **Access:** the tenant must be ACTIVE, the app must have ACTIVE access there, and the tenant must have one ACTIVE identity provider; otherwise `access_denied`.
+4. **Access:** the tenant must be ACTIVE, the app must have ACTIVE access there, every requested `resource` must have an APPROVED grant for the app with each API scope approved (SDD §3.2), and the tenant must have one ACTIVE identity provider; otherwise `access_denied`.
 5. **Transaction:** 10 minutes, single use, in Redis under the SHA-256 of a `__Host-ciam_txn` cookie (Secure, HttpOnly, SameSite=Lax). The upstream PKCE verifier is derived from the cookie, never stored.
 6. **Redirect to Entra:** the tenant-specific authority, PKCE `S256`, fresh `state` and `nonce`, `response_mode=query`, and `redirect_uri` = `<IAM_ISSUER>/callback/entra`.
 
@@ -168,7 +168,19 @@ Entra sends the browser back here. The callback:
    - The principal and membership must be ACTIVE, and the app assignment must exist when `assignment_required` is set.
 7. **Records** a LOGIN auth event (SUCCESS or DENIED with a reason code) in the same transaction.
 
-This step has no SSO session and no authorization code yet (step 5 and Sprint 3). Locally, a successful sign-in shows a **"Signed in" page** with the name, principal ID and assurance level. Outside local, a successful sign-in answers `temporarily_unavailable`. Platform-app identity providers also answer `temporarily_unavailable`, because their Key Vault certificate credential is not built yet; use a `CUSTOMER_APP` IdP.
+There is no authorization code yet (Sprint 3). Locally, a successful sign-in shows a **"Signed in" page** with the name, principal ID, assurance level and whether the SSO session was created, rotated or reused. Outside local, a successful sign-in answers `temporarily_unavailable`. Platform-app identity providers also answer `temporarily_unavailable`, because their Key Vault certificate credential is not built yet; use a `CUSTOMER_APP` IdP.
+
+## SSO sessions (Sprint 2 step 5, ADR-016)
+
+A successful sign-in creates an SSO session and sets `__Host-iam_sso` (Secure, HttpOnly, SameSite=Lax, Path=/, 256 random bits). Only its SHA-256 digest is stored. Idle and absolute lifetimes come from the tenant policy (default 2 h / 12 h, at most 8 h / 24 h).
+
+- **Reuse:** a later `/iam/authorize` from the same browser (any app with access in that tenant) is answered without Entra when the session is active, the user still has access (principal, membership, guest policy, assignment) and the assurance and `max_age` are met. Without hints, the cookie also chooses the tenant.
+- **`prompt=none`:** reuse or an error: `login_required`, `interaction_required` (step-up needed) or `access_denied`. **`prompt=login`** and **`max_age=0`** always go to Entra.
+- **`max_age`:** checked against the session's `auth_time`, but only if that time was proven (Entra's `auth_time` claim, or a re-authentication Central IAM forced with `prompt=login`). Otherwise Central IAM sends the user to Entra with `prompt=login`.
+- **Step-up:** if the policy needs a higher level than the session has, the user goes to Entra with the mapped Conditional Access context. The same session is updated and the cookie rotated.
+- **Another user** signing in on the same browser and tenant revokes the previous session.
+
+Try it: sign in once, then open the same authorize URL again (or one for another granted app). The page shows **SSO session: reused**, and Entra is not contacted.
 
 **Try it with your Entra app** (local):
 1. Have an ACTIVE tenant with an **ACTIVE policy**. For a first test, set `"minimum_assurance": "SINGLE_FACTOR"` unless you have mapped a Conditional Access context.

@@ -357,6 +357,17 @@ SELECT pg_temp.expect((SELECT tenant_id FROM central_iam.resolve_tenant_by_refre
 SELECT pg_temp.ctx('b0000000-0000-0000-0000-00000000000b');
 SELECT pg_temp.expect((SELECT count(*) FROM central_iam.refresh_tokens) = 0, 'tenant B context cannot see tenant A refresh tokens');
 
+-- 015: auth_time provenance (SDD 5.3)
+SELECT pg_temp.ctx('a0000000-0000-0000-0000-00000000000a');  -- the session belongs to tenant A
+SELECT pg_temp.expect(
+  (SELECT auth_time_source = 'TOKEN_ISSUED' FROM central_iam.sso_sessions
+    WHERE id = 'f0000000-0000-0000-0000-00000000000f'),
+  'SSO auth_time defaults to TOKEN_ISSUED (proves no freshness)');
+SELECT pg_temp.expect_error(
+  $$UPDATE central_iam.sso_sessions SET auth_time_source = 'GUESSED'
+     WHERE id = 'f0000000-0000-0000-0000-00000000000f'$$,
+  'unknown auth_time_source is rejected');
+
 -- ---------------------------------------------------------------- platform admin and signing keys
 SELECT pg_temp.ctx(NULL, 'ad000000-0000-0000-0000-0000000000ad');
 SELECT pg_temp.expect_error(
