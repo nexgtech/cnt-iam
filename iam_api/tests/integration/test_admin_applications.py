@@ -4,7 +4,6 @@ import base64
 import hashlib
 import hmac
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -15,10 +14,9 @@ from pydantic import SecretStr
 from tests.integration.conftest import (
     AdminApi,
     AdminFactory,
-    FakeTxtResolver,
     PgInfo,
     Platform,
-    integration_settings,
+    custom_api,
 )
 from tests.integration.test_admin_federation import active_idp, new_tenant
 from tests.integration.test_admin_tenants import auth, last_audit
@@ -41,32 +39,11 @@ def both(platform: Platform, make_admin: AdminFactory) -> dict[str, str]:
     return auth(platform, make_admin("PLATFORM_ADMIN", "SECURITY_ADMIN"))
 
 
-@asynccontextmanager
-async def custom_api(pg: PgInfo, redis_url: str, **overrides: Any) -> AsyncIterator[AdminApi]:
-    """The real app with settings overrides."""
-    import httpx  # noqa: PLC0415
-
-    from app.main import create_app  # noqa: PLC0415
-
-    app = create_app(integration_settings(pg, redis_url, **overrides))
-    async with app.router.lifespan_context(app):
-        transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            yield AdminApi(client=client, dns=FakeTxtResolver())
-
-
 @pytest.fixture
 async def secret_api(pg: PgInfo, redis_url: str, platform: Platform) -> AsyncIterator[AdminApi]:
     """The app with a client-secret HMAC key configured."""
     encoded = base64.urlsafe_b64encode(HMAC_KEY).rstrip(b"=").decode()
     async with custom_api(pg, redis_url, client_secret_hmac_keys=SecretStr(f"3:{encoded}")) as api:
-        yield api
-
-
-@pytest.fixture
-async def pooled_api(pg: PgInfo, redis_url: str, platform: Platform) -> AsyncIterator[AdminApi]:
-    """The app with several database connections, so requests really run concurrently."""
-    async with custom_api(pg, redis_url, db_pool_max_size=6) as api:
         yield api
 
 

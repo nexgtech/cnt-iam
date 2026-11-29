@@ -170,7 +170,44 @@ curl -s -X POST "http://localhost:8000/iam/api/v1/admin/applications/$APP_ID/sta
   -d '{"status": "ACTIVE", "reason": "Ready for local testing"}'
 ```
 
-Enabling the application for a tenant and assigning users is Sprint 1 step 6 (tenant access).
+Enabling the application for a tenant and assigning users is the next section.
+
+## Tenant application access and assignments (Sprint 1 step 6)
+
+A registered application is usable in a tenant only with an **ACTIVE, unexpired access record** for that tenant (ADR-007, SDD §3.2). Optionally the tenant can **require assignment**: then only members with an active assignment may use the application (ADR-030; an allowlist, not roles). Routes are under `/iam/api/v1/admin/tenants/{tenant_id}/applications` and run in that tenant's RLS scope. `PLATFORM_ADMIN` can write; every admin role can read.
+
+| Method and path | Purpose |
+|---|---|
+| `GET /` · `GET /{app_id}` | The tenant's applications and their access, or one record with its `ETag` |
+| `PUT /{app_id}` | Grant access: `201` when new; `200` to grant again after `PENDING`, `EXPIRED` or `REVOKED` (needs `If-Match`). Body: `assignment_required`, `expires_at` |
+| `PATCH /{app_id}` | `status` (`SUSPENDED`, `REVOKED`, or back to `ACTIVE` from `SUSPENDED`, with a `reason`), `assignment_required`, `expires_at` (`null` clears it). Needs `If-Match` |
+| `GET /{app_id}/assignments` | Assigned members, oldest first (`active_only=false` includes revoked; keyset paging) |
+| `PUT /{app_id}/assignments/{membership_id}` | Assign a member: `201` new, `200` re-assigned or already assigned (a no-op is not audited) |
+| `DELETE /{app_id}/assignments/{membership_id}` | Revoke the assignment; the record is kept |
+
+What happens to sessions, in the same transaction (DDD §9 revocation workflow):
+- **Suspending or revoking access** is high-impact (authentication within 15 minutes). It ends the application's sessions and refresh tokens **in that tenant** and queues back-channel logout. Users' Central IAM SSO sessions, and the app in other tenants, are unaffected.
+- **Turning on `assignment_required`** ends the sessions of members who have no active assignment.
+- **Removing an assignment** ends that member's sessions of the application, if assignment is required.
+
+Other rules:
+- Access is granted only in `PROVISIONING` or `ACTIVE` tenants, never for a `RETIRED` application. An access record past its `expires_at` reads as `EXPIRED`.
+- A `SERVICE` application has access only in its bound tenant: its `PENDING` record (created at registration) is granted with `PUT` and `If-Match`. Service memberships can't be assigned.
+- Only `ACTIVE` memberships of the same tenant can be assigned; another tenant's membership is invisible (404).
+- Records are never deleted; lifecycle is status (DDD §6). The acting admin is recorded as both grantor and approver: dual approval (FR-APP-006, "where configured") arrives with `admin_approvals`.
+
+Example: enable Platform Insights for a tenant, for assigned users only.
+
+```sh
+curl -s -X PUT "http://localhost:8000/iam/api/v1/admin/tenants/$TENANT_ID/applications/$APP_ID" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"assignment_required": true}'
+
+curl -s -X PUT \
+  "http://localhost:8000/iam/api/v1/admin/tenants/$TENANT_ID/applications/$APP_ID/assignments/$MEMBERSHIP_ID" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
 
 ## Run with PostgreSQL and Redis
 

@@ -2,7 +2,14 @@
 
 from fastapi import APIRouter
 
-from app.api.admin import applications, identity_providers, me, memberships, tenants
+from app.api.admin import (
+    applications,
+    identity_providers,
+    me,
+    memberships,
+    tenant_applications,
+    tenants,
+)
 
 router = APIRouter(prefix="/iam/api/v1/admin")
 router.include_router(me.router)
@@ -11,3 +18,4 @@ router.include_router(identity_providers.router)
 router.include_router(identity_providers.credentials_router)
 router.include_router(memberships.router)
 router.include_router(applications.router)
+router.include_router(tenant_applications.router)

@@ -107,6 +107,11 @@ WITH revoked_app AS (
   UPDATE central_iam.application_sessions a
      SET status = 'REVOKED', revoked_at = now(), revocation_reason = %(reason)s
    WHERE a.tenant_id = %(tenant)s AND a.application_id = %(app)s AND a.status = 'ACTIVE'
+     AND (%(membership)s::uuid IS NULL OR a.membership_id = %(membership)s::uuid)
+     AND (NOT %(unassigned_only)s OR NOT EXISTS (
+           SELECT 1 FROM central_iam.application_user_assignments u
+            WHERE u.tenant_id = a.tenant_id AND u.application_id = a.application_id
+              AND u.membership_id = a.membership_id AND u.status = 'ACTIVE'))
   RETURNING a.id, a.sso_session_id, a.application_id),
 revoked_families AS (
   UPDATE central_iam.refresh_token_families f
@@ -154,14 +159,36 @@ class ApplicationRevocationCounts:
 
 
 async def revoke_application_sessions(
-    conn: Connection, *, tenant_id: UUID, application_id: UUID, reason: str
+    conn: Connection,
+    *,
+    tenant_id: UUID,
+    application_id: UUID,
+    reason: str,
+    membership_id: UUID | None = None,
+    unassigned_only: bool = False,
 ) -> ApplicationRevocationCounts:
     """Revoke one application's sessions, refresh tokens and queue back-channel logout
-    in ``tenant_id`` (the tenant set in the transaction's context)."""
+    in ``tenant_id`` (the tenant set in the transaction's context).
+
+    Args:
+        conn: Connection in a transaction with ``tenant_id`` as tenant context.
+        tenant_id: The tenant in context.
+        application_id: The application whose sessions end.
+        reason: Recorded on each revoked session and family.
+        membership_id: Only this member's sessions (an assignment was removed).
+        unassigned_only: Only members without an ACTIVE assignment (assignment
+            just became required).
+    """
     row = await (
         await conn.execute(
             _REVOKE_APPLICATION_SQL,
-            {"tenant": tenant_id, "app": application_id, "reason": reason},
+            {
+                "tenant": tenant_id,
+                "app": application_id,
+                "reason": reason,
+                "membership": membership_id,
+                "unassigned_only": unassigned_only,
+            },
         )
     ).fetchone()
     assert row is not None  # noqa: S101 - aggregate query always returns a row

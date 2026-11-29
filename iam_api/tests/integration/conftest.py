@@ -6,6 +6,7 @@ environment; the container superuser is used only to apply DDL and seed data.
 
 import os
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -264,3 +265,24 @@ async def admin_api(runtime_settings: Settings, platform: Platform) -> AsyncIter
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             yield AdminApi(client=client, dns=dns)
+
+
+@asynccontextmanager
+async def custom_api(pg: PgInfo, redis_url: str, **overrides: Any) -> AsyncIterator[AdminApi]:
+    """The real app with settings overrides."""
+    import httpx  # noqa: PLC0415
+
+    from app.main import create_app  # noqa: PLC0415
+
+    app = create_app(integration_settings(pg, redis_url, **overrides))
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield AdminApi(client=client, dns=FakeTxtResolver())
+
+
+@pytest.fixture
+async def pooled_api(pg: PgInfo, redis_url: str, platform: Platform) -> AsyncIterator[AdminApi]:
+    """The app with several database connections, so requests really run concurrently."""
+    async with custom_api(pg, redis_url, db_pool_max_size=6) as api:
+        yield api
