@@ -1,4 +1,4 @@
-# IAM Platform Insights
+# Platform Insights
 
 A React + TypeScript (Vite) dashboard of Central IAM platform metrics: sign-ins, tokens, failures, MFA coverage, service health and expiring client secrets. It reads **static sample data** from `src/data/platform-metrics.json` and is **not integrated with Central IAM yet**. The signed-in user is sample data, and "Log out" only switches to a signed-out screen.
 

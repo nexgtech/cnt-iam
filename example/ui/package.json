@@ -1,8 +1,8 @@
 {
-  "name": "iam-platform-insights",
+  "name": "platform-insights",
   "version": "0.1.0",
   "private": true,
-  "description": "IAM Platform Insights: Central IAM platform metrics dashboard (static sample data, no IAM integration yet)",
+  "description": "Platform Insights: Central IAM platform metrics dashboard (static sample data, no IAM integration yet)",
   "type": "module",
   "dependencies": {
     "react": "^19.3.1",

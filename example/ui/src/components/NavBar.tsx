@@ -42,7 +42,7 @@ export function NavBar({ user, page, onNavigate, onLogout, theme, onToggleTheme 
     <header className="navbar">
       <span className="brand">
         <span className="brand-mark" aria-hidden="true">◆</span>
-        <span className="brand-name">IAM Platform Insights</span>
+        <span className="brand-name">Platform Insights</span>
       </span>
       <nav className="tabs" aria-label="Main">
         {TABS.map((tab) => (
