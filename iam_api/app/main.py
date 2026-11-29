@@ -3,6 +3,7 @@
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 
 import httpx
 import psycopg
@@ -10,7 +11,7 @@ from fastapi import FastAPI
 from psycopg_pool import PoolTimeout
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-from app.api import admin, health, jwks
+from app.api import admin, health, jwks, oidc
 from app.core.cache import Cache
 from app.core.config import Settings, get_settings
 from app.core.database import Database
@@ -24,6 +25,7 @@ from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.middleware.unhandled_errors import UnhandledErrorMiddleware
+from app.protocol.transactions import TransactionStore
 from app.security.admin import AdminAuthorizer
 from app.security.keys import DatabaseKeyResolver
 from app.security.tokens import AccessTokenValidator
@@ -70,9 +72,7 @@ def create_app(
         try:
             yield
         finally:
-            await outbound_http.aclose()
-            if secret_store is not None:
-                await secret_store.close()
+            await integrations.close()
             await redis_cache.close()
             await db.close()
 
@@ -91,22 +91,8 @@ def create_app(
     app.state.readiness_probes = (db, redis_cache)
     app.state.txt_resolver = DnsPythonTxtResolver()
 
-    # Outbound HTTP to Entra (SDD §4.3): short timeouts, never follows redirects;
-    # EntraDirectory only ever calls the Entra authority host (egress allowlist).
-    outbound_http = httpx.AsyncClient(timeout=httpx.Timeout(5.0), follow_redirects=False)
-    entra_directory = EntraDirectory(outbound_http)
-    app.state.entra_directory = entra_directory
-    app.state.entra_validator = EntraTokenValidator(entra_directory)
-
-    # Azure Key Vault (ADR-039): enabled when KEY_VAULT_NAMES lists vaults.
-    secret_store: KeyVaultSecretStore | None = (
-        KeyVaultSecretStore(settings, build_credential(settings))
-        if settings.key_vault_name_set
-        else None
-    )
-    app.state.secret_resolver = SecretResolver(
-        secret_store, allow_env=settings.is_local, cache_seconds=settings.secret_cache_seconds
-    )
+    integrations = _Integrations.build(settings, redis_cache)
+    integrations.attach(app)
 
     keys = DatabaseKeyResolver(db, trust_dev_keys=settings.trust_dev_signing_keys)
     app.state.key_resolver = keys
@@ -121,6 +107,7 @@ def create_app(
     install_error_handlers(app)
     app.include_router(health.router)
     app.include_router(jwks.router)
+    app.include_router(oidc.router)
     app.include_router(admin.router)
 
     # Added innermost first; the last one added is the outermost.
@@ -136,3 +123,41 @@ def create_app(
     # (uvicorn's own proxy handling is disabled in the Dockerfile).
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_list)
     return app
+
+
+@dataclass(frozen=True, slots=True)
+class _Integrations:
+    """Outbound clients: Entra (SDD §4.3), Key Vault (ADR-039), authorization transactions."""
+
+    outbound_http: httpx.AsyncClient
+    entra_directory: EntraDirectory
+    secret_store: KeyVaultSecretStore | None
+    transactions: TransactionStore
+
+    @classmethod
+    def build(cls, settings: Settings, redis_cache: Cache) -> "_Integrations":
+        # Short timeouts, never follows redirects; EntraDirectory only ever calls the
+        # Entra authority host (egress allowlist).
+        http = httpx.AsyncClient(timeout=httpx.Timeout(5.0), follow_redirects=False)
+        store = (
+            KeyVaultSecretStore(settings, build_credential(settings))
+            if settings.key_vault_name_set
+            else None
+        )
+        return cls(http, EntraDirectory(http), store, TransactionStore(redis_cache.client))
+
+    def attach(self, app: FastAPI) -> None:
+        settings: Settings = app.state.settings
+        app.state.entra_directory = self.entra_directory
+        app.state.entra_validator = EntraTokenValidator(self.entra_directory)
+        app.state.transactions = self.transactions
+        app.state.secret_resolver = SecretResolver(
+            self.secret_store,
+            allow_env=settings.is_local,
+            cache_seconds=settings.secret_cache_seconds,
+        )
+
+    async def close(self) -> None:
+        await self.outbound_http.aclose()
+        if self.secret_store is not None:
+            await self.secret_store.close()

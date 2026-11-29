@@ -176,16 +176,15 @@ async def _check_approvable(
         raise ApiError(404, "APPLICATION_NOT_FOUND", "The application was not found.")
     if app["status"] == "RETIRED":
         raise _conflict("APPLICATION_RETIRED", "A retired application cannot be granted APIs.")
+    # Expiry compared on the database clock, like every other access check.
     access = await (
         await conn.execute(
-            "SELECT status, expires_at FROM central_iam.application_tenant_access "
-            "WHERE application_id = %s FOR SHARE",
+            "SELECT (status = 'ACTIVE' AND (expires_at IS NULL OR expires_at > now())) AS active "
+            "FROM central_iam.application_tenant_access WHERE application_id = %s FOR SHARE",
             (application_id,),
         )
     ).fetchone()
-    if access is None or not _access_active(
-        {"access_status": access["status"], "access_expires_at": access["expires_at"]}
-    ):
+    if access is None or not access["active"]:
         raise _conflict(
             "TENANT_ACCESS_NOT_ACTIVE",
             "Grant the application access to this tenant first (it must be ACTIVE).",

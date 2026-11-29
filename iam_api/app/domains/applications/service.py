@@ -9,7 +9,6 @@ All SQL is parameterized.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -84,6 +83,8 @@ _CREDENTIAL_COLUMNS = sql.SQL(
 _APP_SORTS = {"name": "name", "created_at": "created_at", "client_id": "client_id"}
 _SERVICE_TENANT_STATUSES = ("PROVISIONING", "ACTIVE")
 MAX_ACTIVE_CREDENTIALS = 2  # ADR-025: overlap for rotation
+# not_before is compared with the same 60 s skew as token times (ADR-024): a database
+# clock that steps back slightly must not make a just-created credential unusable.
 _REJECTED_URI = "A redirect URI does not meet the rules for this application type."
 _REJECTED_APP = "The application settings do not meet the registration rules."
 
@@ -392,7 +393,7 @@ async def _activation_blockers(conn: Connection, app: Row) -> list[str]:
             await conn.execute(
                 "SELECT EXISTS (SELECT 1 FROM central_iam.application_credentials "
                 "WHERE application_id = %s AND status = 'ACTIVE' "
-                "AND not_before <= now() AND expires_at > now()) AS ok",
+                "AND not_before <= now() + interval '60 seconds' AND expires_at > now()) AS ok",
                 (app["id"],),
             )
         ).fetchone()
@@ -580,8 +581,8 @@ async def add_credential(
             "An application can have at most two active credentials. Revoke one first.",
         )
 
-    not_before = datetime.now(UTC)
-    expires_at = not_before + timedelta(days=request.valid_days)
+    # Validity uses the database clock, the same clock every check compares against,
+    # so a new credential is valid at once even if this process's clock is ahead.
     secret: str | None = None
     values: dict[str, Any] = {
         "kid": None,
@@ -609,7 +610,8 @@ async def add_credential(
                 "INSERT INTO central_iam.application_credentials (application_id, "
                 "credential_type, kid, secret_digest, secret_key_version, public_jwk, "
                 "cert_thumbprint_s256, not_before, expires_at) "
-                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING {}"
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, now(), now() + make_interval(days => %s)) "
+                "RETURNING {}"
             ).format(_CREDENTIAL_COLUMNS),
             (
                 app_id,
@@ -619,8 +621,7 @@ async def add_credential(
                 values["key_version"],
                 values["jwk"],
                 values["thumb"],
-                not_before,
-                expires_at,
+                request.valid_days,
             ),
         )
     except psycopg.errors.CheckViolation:
@@ -676,7 +677,7 @@ async def revoke_credential(conn: Connection, app_id: UUID, credential_id: UUID)
             await conn.execute(
                 "SELECT count(*) AS n FROM central_iam.application_credentials "
                 "WHERE application_id = %s AND id <> %s AND status = 'ACTIVE' "
-                "AND not_before <= now() AND expires_at > now()",
+                "AND not_before <= now() + interval '60 seconds' AND expires_at > now()",
                 (app_id, credential_id),
             )
         ).fetchone()

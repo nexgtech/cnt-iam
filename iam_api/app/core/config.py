@@ -4,6 +4,7 @@ import re
 from enum import StrEnum
 from functools import lru_cache
 from typing import Annotated, Literal, Self
+from uuid import UUID
 
 from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -114,6 +115,10 @@ class Settings(BaseSettings):
     # Optional: without it, client secrets cannot be issued
     # (private_key_jwt still works).
     client_secret_hmac_keys: SecretStr | None = None
+
+    # The platform's multi-tenant Entra application (ADR-018), used for identity
+    # providers with app_ownership=PLATFORM_APP. Customer apps carry their own ID.
+    entra_platform_client_id: UUID | None = None
 
     # Azure Key Vault (ADR-039). KEY_VAULT_NAMES is the comma-separated allowlist of
     # vaults that akv:/akv-key: references may name; unset disables Key Vault (env:

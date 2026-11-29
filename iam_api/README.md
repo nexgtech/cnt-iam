@@ -134,6 +134,21 @@ Secrets, signing keys and certificates live in Azure Key Vault. Central IAM read
 
 **On AKS:** enable Workload Identity, create a user-assigned managed identity with a federated credential for the API's service account, and grant it *Key Vault Secrets User* on the vault (plus *Key Vault Crypto User* on the signing vault for Sprint 3). No secret, token or certificate for Key Vault is stored anywhere; outside local the API accepts only workload or managed identity.
 
+## Sign-in: /iam/authorize (Sprint 2 step 3)
+
+`GET /iam/authorize` starts the authorization-code flow (SDD §4.1–4.3). It does not issue tokens; it validates the request, finds the user's organization and sends the browser to that organization's Entra directory.
+
+1. **Client and redirect URI first.** Unknown, inactive or `SERVICE` clients, and any `redirect_uri` that isn't registered exactly, get an error page and **never a redirect** (NATIVE loopback URIs may use any port, RFC 8252). Repeated `client_id` or `redirect_uri` is refused.
+2. **Then the request**, with errors returned to the app as `error`, `state` and `iss` (RFC 9207): `response_type=code`; PKCE `S256` (always); `state`; `nonce` with `openid`; scopes are OIDC scopes plus scopes of the requested `resource` APIs (RFC 8707); no `offline_access`; `prompt` `none` or `login` (`none` answers `login_required` until SSO sessions exist); numeric `max_age`; no repeated parameters.
+3. **Organization** (ADR-021): `tenant_hint` (tenant key), else the `login_hint` email's **verified** domain, else an organization page asking for a work email or organization key. Unknown, unverified and inactive organizations all get the same answer.
+4. **Access:** the tenant must be ACTIVE, the app must have ACTIVE access there, and the tenant must have one ACTIVE identity provider; otherwise `access_denied`.
+5. **Transaction:** 10 minutes, single use, in Redis under the SHA-256 of a `__Host-ciam_txn` cookie (Secure, HttpOnly, SameSite=Lax). The upstream PKCE verifier is derived from the cookie, never stored.
+6. **Redirect to Entra:** the tenant-specific authority, PKCE `S256`, fresh `state` and `nonce`, `response_mode=query`, and `redirect_uri` = `<IAM_ISSUER>/callback/entra`.
+
+Configuration:
+- Customer-app identity providers use their own Entra application ID. Platform-app identity providers need `ENTRA_PLATFORM_CLIENT_ID` (the platform's multi-tenant Entra application, ADR-018).
+- **Register `http://localhost:8000/iam/callback/entra`** (locally) as a *Web* redirect URI on the Entra app registration. The callback itself is step 4.
+
 ## Admin API (local)
 
 Admin endpoints live under `/iam/api/v1/admin`. Each one needs a Central IAM access token for the admin audience, MFA-level assurance, and an active platform-admin assignment, which is re-checked against the database on every request (ADR-029). Until the token service exists, use the **local-only dev signer** (ADR-035):
