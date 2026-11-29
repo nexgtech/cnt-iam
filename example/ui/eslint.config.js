@@ -13,6 +13,4 @@ export default tseslint.config(
     plugins: { "react-hooks": reactHooks },
     rules: reactHooks.configs.recommended.rules,
   },
-  { files: ["server/**", "mock/**", "scripts/**", "tests/**"], languageOptions: { globals: globals.node } },
-  { files: ["tests/**"], rules: { "@typescript-eslint/no-non-null-assertion": "off" } },
 );

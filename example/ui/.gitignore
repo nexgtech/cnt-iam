@@ -1,6 +1,3 @@
 node_modules/
 dist/
-# Local credentials: never commit
-.keys/
-.certs/
 .env

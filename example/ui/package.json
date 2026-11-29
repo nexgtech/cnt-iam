@@ -2,20 +2,14 @@
   "name": "sample-ui",
   "version": "0.1.0",
   "private": true,
-  "description": "Reference enterprise web app: React UI + BFF that signs users in through Central IAM",
+  "description": "Sample enterprise React UI (static, no IAM integration yet)",
   "type": "module",
-  "engines": {
-    "node": ">=22.18"
-  },
   "dependencies": {
-    "express": "^5.3.0",
-    "jose": "^6.2.18",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@types/express": "^5.0.6",
     "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -25,18 +19,13 @@
     "globals": "^17.14.0",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.74.0",
-    "vite": "^8.4.0",
-    "vitest": "^5.1.2"
+    "vite": "^8.4.0"
   },
   "scripts": {
-    "keygen": "node scripts/keygen.ts",
-    "dev-cert": "sh scripts/dev-cert.sh",
-    "mock-iam": "NODE_EXTRA_CA_CERTS=.certs/localhost.pem node --env-file-if-exists=.env mock/main.ts",
-    "dev": "node --env-file-if-exists=.env server/main.ts",
+    "dev": "vite",
     "build": "vite build",
-    "start": "NODE_ENV=production node --env-file-if-exists=.env server/main.ts",
+    "preview": "vite preview",
     "lint": "eslint . && tsc --noEmit",
-    "test": "vitest run",
-    "check": "npm run lint && npm run test && vite build && npm audit --omit=dev"
+    "check": "npm run lint && npm run build"
   }
 }
