@@ -4,6 +4,7 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 import psycopg
 from fastapi import FastAPI
 from psycopg_pool import PoolTimeout
@@ -17,6 +18,7 @@ from app.core.errors import install_error_handlers
 from app.core.key_vault import KeyVaultSecretStore, build_credential
 from app.core.logging import configure_logging
 from app.core.secret_resolver import SecretResolver
+from app.domains.federation.entra import EntraDirectory, EntraTokenValidator
 from app.domains.tenants.dns import DnsPythonTxtResolver
 from app.middleware.body_limit import RequestBodyLimitMiddleware
 from app.middleware.correlation import CorrelationIdMiddleware
@@ -68,6 +70,7 @@ def create_app(
         try:
             yield
         finally:
+            await outbound_http.aclose()
             if secret_store is not None:
                 await secret_store.close()
             await redis_cache.close()
@@ -87,6 +90,13 @@ def create_app(
     app.state.cache = redis_cache
     app.state.readiness_probes = (db, redis_cache)
     app.state.txt_resolver = DnsPythonTxtResolver()
+
+    # Outbound HTTP to Entra (SDD §4.3): short timeouts, never follows redirects;
+    # EntraDirectory only ever calls the Entra authority host (egress allowlist).
+    outbound_http = httpx.AsyncClient(timeout=httpx.Timeout(5.0), follow_redirects=False)
+    entra_directory = EntraDirectory(outbound_http)
+    app.state.entra_directory = entra_directory
+    app.state.entra_validator = EntraTokenValidator(entra_directory)
 
     # Azure Key Vault (ADR-039): enabled when KEY_VAULT_NAMES lists vaults.
     secret_store: KeyVaultSecretStore | None = (
