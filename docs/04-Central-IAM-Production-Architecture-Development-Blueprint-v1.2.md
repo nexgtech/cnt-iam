@@ -699,7 +699,9 @@ All management APIs must support:
 - Pagination.
 - Filtering and sorting with allowlists.
 - Correlation IDs.
-- Optimistic concurrency through version or ETag.
+- Optimistic concurrency: Reads return `ETag: "<version>"`; updates must send `If-Match` with it. A missing header returns `428 Precondition Required` and a stale version `412 Precondition Failed` (RFC 9110).
+- Pagination: opaque keyset cursors (`?cursor=`, `limit` ≤ 100) over allowlisted sort columns.
+- Create idempotency: natural keys (`tenant_key`, `domain`, …) are unique, so a repeated create returns `409` rather than a duplicate.
 - Idempotency for appropriate create operations.
 - Strict input validation.
 - Authorization at both resource and object levels.

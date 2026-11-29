@@ -375,7 +375,7 @@ Before production:
 - Keep authorization queries tenant-bound and avoid N+1 reads.
 - Use connection pooling with a calculated pool budget across all pods and workers.
 - Keep refresh rotation and code consumption transactions short and deterministic.
-- Use optimistic `version` checks for configuration updates and return a conflict on stale writes.
+- Use optimistic `version` checks for configuration updates. The API exposes `version` as an `ETag` and rejects stale writes with `412` (missing `If-Match` → `428`).
 
 ## 11. DDL scripts and apply order
 

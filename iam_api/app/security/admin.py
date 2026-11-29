@@ -244,6 +244,15 @@ class AdminAuthorizer:
             logger.info("admin token rejected", extra={"reason": str(exc)})
             raise _unauthenticated("invalid_token", "The access token is invalid") from None
 
+    def require_recent_authentication(self, admin: AdminPrincipal) -> None:
+        """Step-up check for operations that are high-impact only for some inputs
+        (e.g. suspending a tenant, but not renaming it).
+
+        Raises:
+            ApiError: 401 ``insufficient_user_authentication`` with ``max_age``.
+        """
+        self._check_assurance(admin.claims, high_impact=True)
+
     def _check_assurance(self, claims: AccessTokenClaims, *, high_impact: bool) -> None:
         if claims.assurance < MIN_ADMIN_ASSURANCE:
             raise _unauthenticated(

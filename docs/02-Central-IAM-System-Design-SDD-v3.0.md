@@ -818,7 +818,7 @@ Mutable configuration tables use:
 
 The actor IDs reference the stable internal principal ID where a human/service principal exists. `created_by` is immutable after insertion. `updated_by` is derived by the backend from verified authentication context, never trusted from the request body.
 
-`version` supports optimistic concurrency. An update should include the expected version and return a conflict when the record has changed since it was read.
+`version` supports optimistic concurrency. Reads return `ETag: "<version>"`; updates must send `If-Match` with it. A missing header returns `428 Precondition Required` and a stale version `412 Precondition Failed` (RFC 9110).
 
 Some lifecycle/security records use explicit fields such as `granted_by`, `approved_by`, `revoked_at` and `revocation_reason` in addition to standard actor metadata.
 

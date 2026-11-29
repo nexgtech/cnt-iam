@@ -5,6 +5,7 @@ description = "Central IAM API service"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "dnspython>=2.9.2",
     "fastapi>=0.165.0",
     "psycopg[binary,pool]>=3.3.9",
     "pydantic-settings>=2.16.3",
@@ -52,8 +53,9 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["S101", "PLR2004", "S105", "S106", "FBT001", "PLR0917"]
+"tests/**" = ["S101", "PLR2004", "S105", "S106", "FBT001", "PLR0917", "E501"]
 "devtools/**" = ["T201"]
+"app/api/**" = ["PLR0917"]  # FastAPI handlers take injected parameters
 
 [tool.ruff.format]
 quote-style = "double"

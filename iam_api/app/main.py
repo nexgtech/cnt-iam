@@ -14,6 +14,7 @@ from app.core.config import Settings, get_settings
 from app.core.database import Database
 from app.core.errors import install_error_handlers
 from app.core.logging import configure_logging
+from app.domains.tenants.dns import DnsPythonTxtResolver
 from app.middleware.correlation import CorrelationIdMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
 from app.middleware.unhandled_errors import UnhandledErrorMiddleware
@@ -79,6 +80,7 @@ def create_app(
     app.state.database = db
     app.state.cache = redis_cache
     app.state.readiness_probes = (db, redis_cache)
+    app.state.txt_resolver = DnsPythonTxtResolver()
 
     keys = DatabaseKeyResolver(db, trust_dev_keys=settings.trust_dev_signing_keys)
     app.state.admin_authorizer = AdminAuthorizer(

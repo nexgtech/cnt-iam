@@ -224,3 +224,40 @@ def make_admin(superuser: psycopg.Connection[Any], platform: Platform) -> AdminF
         return principal
 
     return factory
+
+
+class FakeTxtResolver:
+    """DNS stand-in: tests publish TXT records into ``records``."""
+
+    def __init__(self) -> None:
+        self.records: dict[str, list[str]] = {}
+        self.fail = False
+
+    async def txt_records(self, name: str) -> list[str]:
+        from app.domains.tenants.dns import DnsLookupError  # noqa: PLC0415
+
+        if self.fail:
+            raise DnsLookupError("SERVFAIL")
+        return list(self.records.get(name, []))
+
+
+@dataclass
+class AdminApi:
+    client: Any
+    dns: FakeTxtResolver
+
+
+@pytest.fixture
+async def admin_api(runtime_settings: Settings, platform: Platform) -> AsyncIterator[AdminApi]:
+    """The real app against the shared database, with a fake DNS resolver."""
+    import httpx  # noqa: PLC0415
+
+    from app.main import create_app  # noqa: PLC0415
+
+    app = create_app(runtime_settings)
+    dns = FakeTxtResolver()
+    app.state.txt_resolver = dns
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield AdminApi(client=client, dns=dns)

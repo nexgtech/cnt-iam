@@ -32,6 +32,15 @@ class ApiError(Exception):
         self.headers = headers or {}
 
 
+def precondition_failed() -> ApiError:
+    """Optimistic-concurrency failure: the resource changed since the client read it."""
+    return ApiError(
+        412,
+        "PRECONDITION_FAILED",
+        "The resource has changed since it was read. Fetch it again and retry.",
+    )
+
+
 def problem(
     status: int, code: str, detail: str, extra: dict[str, Any] | None = None
 ) -> JSONResponse:
