@@ -151,6 +151,7 @@ class _Integrations:
         app.state.entra_directory = self.entra_directory
         app.state.entra_validator = EntraTokenValidator(self.entra_directory)
         app.state.transactions = self.transactions
+        app.state.outbound_http = self.outbound_http
         app.state.secret_resolver = SecretResolver(
             self.secret_store,
             allow_env=settings.is_local,

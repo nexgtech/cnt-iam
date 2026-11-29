@@ -348,6 +348,7 @@ class TenantRoute:
     entra_tenant_id: UUID
     entra_client_id: UUID | None  # None: the platform app (ADR-018)
     minimum_assurance: str
+    assurance_context_map: dict[str, Any]
 
 
 async def tenant_route(conn: Connection, tenant_id: UUID, application_id: UUID) -> TenantRoute:
@@ -376,7 +377,7 @@ async def tenant_route(conn: Connection, tenant_id: UUID, application_id: UUID) 
         )
     idps = await (
         await conn.execute(
-            "SELECT id, entra_tenant_id, app_ownership, entra_client_id "
+            "SELECT id, entra_tenant_id, app_ownership, entra_client_id, assurance_context_map "
             "FROM central_iam.identity_providers WHERE status = 'ACTIVE'"
         )
     ).fetchall()
@@ -391,4 +392,5 @@ async def tenant_route(conn: Connection, tenant_id: UUID, application_id: UUID) 
         entra_tenant_id=idp["entra_tenant_id"],
         entra_client_id=idp["entra_client_id"] if idp["app_ownership"] == "CUSTOMER_APP" else None,
         minimum_assurance=row["minimum_assurance"] or "MFA",
+        assurance_context_map=dict(idp["assurance_context_map"] or {}),
     )

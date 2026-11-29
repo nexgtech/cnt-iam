@@ -147,7 +147,35 @@ Secrets, signing keys and certificates live in Azure Key Vault. Central IAM read
 
 Configuration:
 - Customer-app identity providers use their own Entra application ID. Platform-app identity providers need `ENTRA_PLATFORM_CLIENT_ID` (the platform's multi-tenant Entra application, ADR-018).
-- **Register `http://localhost:8000/iam/callback/entra`** (locally) as a *Web* redirect URI on the Entra app registration. The callback itself is step 4.
+- **Register `http://localhost:8000/iam/callback/entra`** (locally) as a *Web* redirect URI on the Entra app registration. 
+
+- **Assurance (ADR-022):** if the tenant policy needs `MFA` or stronger, authorize asks Entra for the weakest Conditional Access context in the IdP's `assurance_context_map` that is strong enough (a `claims` request for `acrs`). If none is mapped, it answers `access_denied` without sending the user to Entra.
+
+## Sign-in: /iam/callback/entra (Sprint 2 step 4)
+
+Entra sends the browser back here. The callback:
+
+1. **Consumes the transaction** (single use) for this browser's `__Host-ciam_txn` cookie, then checks `state` in constant time. If there is no cookie, the cookie is unknown or the transaction has expired, it shows an error page and never redirects.
+2. **Maps Entra errors** to `access_denied` or `server_error`. Entra's text is never echoed.
+3. **Redeems the code** at the tenant's Entra token endpoint, using the PKCE verifier derived from the cookie and the client secret from its Key Vault (or local `env:`) reference. If Entra answers `invalid_client`, the secret is re-read once, because it may have been rotated.
+4. **Validates the ID token:** signature from the tenant's JWKS, exact issuer, `tid`, audience, lifetime and nonce.
+5. **Checks assurance:** a validated sign-in proves `SINGLE_FACTOR`. Higher levels come only from a mapped `acrs` context. MFA is never inferred, and `amr` is not used yet.
+6. **Maps the user** by (tenant issuer, `oid`), never by email or UPN.
+   - `PREPROVISIONED`: only users added through the admin API can sign in.
+   - `JIT_APP_ROLE`: a membership is created on first sign-in when the user has the required Entra app role. The creation is audited.
+   - The role is re-checked at every sign-in; a JIT member without it is suspended.
+   - Guests are refused unless the policy allows them. A missing `acct` claim counts as a guest.
+   - The principal and membership must be ACTIVE, and the app assignment must exist when `assignment_required` is set.
+7. **Records** a LOGIN auth event (SUCCESS or DENIED with a reason code) in the same transaction.
+
+This step has no SSO session and no authorization code yet (step 5 and Sprint 3). Locally, a successful sign-in shows a **"Signed in" page** with the name, principal ID and assurance level. Outside local, a successful sign-in answers `temporarily_unavailable`. Platform-app identity providers also answer `temporarily_unavailable`, because their Key Vault certificate credential is not built yet; use a `CUSTOMER_APP` IdP.
+
+**Try it with your Entra app** (local):
+1. Have an ACTIVE tenant with an **ACTIVE policy**. For a first test, set `"minimum_assurance": "SINGLE_FACTOR"` unless you have mapped a Conditional Access context.
+2. Give the tenant a `CUSTOMER_APP` IdP with `client_secret_reference: "env:NEXGTECH_ENTRA_SECRET"`, and activate it.
+3. Add yourself as a member by your Entra **object ID**: `POST /admin/tenants/{id}/memberships` with `{"oid": "…"}`.
+4. Grant an ACTIVE `WEB` application to the tenant, with a registered redirect URI.
+5. Open `http://localhost:8000/iam/authorize?client_id=…&redirect_uri=…&response_type=code&scope=openid%20profile&state=s1&nonce=n1&code_challenge=…&code_challenge_method=S256&tenant_hint=<tenant_key>` in a browser.
 
 ## Admin API (local)
 

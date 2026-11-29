@@ -3,150 +3,44 @@
 import hashlib
 import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
-from uuid import UUID, uuid4
+from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 import psycopg
 import pytest
 from redis import Redis
 
-from app.domains.federation.entra import EntraDirectory
-from app.domains.federation.models import entra_issuer
-from app.protocol.transactions import TRANSACTION_COOKIE, b64url, upstream_pkce
-from tests.integration.conftest import AdminApi, AdminFactory, PgInfo, Platform, custom_api
-from tests.integration.test_admin_applications import active_app, create, set_status
-from tests.integration.test_admin_federation import active_idp, new_tenant
+from app.protocol.transactions import TRANSACTION_COOKIE, upstream_pkce
+from tests.integration.conftest import AdminFactory, PgInfo, Platform, custom_api
+from tests.integration.oidc_support import (
+    AUTHORIZE,
+    ISSUER,
+    PLATFORM_ENTRA_APP,
+    REDIRECT,
+    Env,
+    World,
+    oidc_env,
+    params,
+    query,
+    txn_cookie,
+    world,
+)
 from tests.integration.test_admin_tenants import auth
 
 pytestmark = pytest.mark.integration
 
-AUTHORIZE = "/iam/authorize"
 ORG = "/iam/authorize/organization"
-ISSUER = "http://localhost:8000/iam"
-PLATFORM_ENTRA_APP = UUID("5b4e7f8a-0c1d-4e2f-9a3b-6c7d8e9f0a1b")
-REDIRECT = "https://localhost:3443/auth/callback"
-CHALLENGE = b64url(hashlib.sha256(b"client-verifier-for-tests-0123456789abcdef").digest())
-
-
-class FakeEntra:
-    """Serves tenant-specific metadata for any directory; can be switched off."""
-
-    def __init__(self) -> None:
-        self.down = False
-
-    def handler(self, request: httpx.Request) -> httpx.Response:
-        if self.down:
-            return httpx.Response(503)
-        tid = request.url.path.split("/")[1]
-        return httpx.Response(
-            200,
-            json={
-                "issuer": entra_issuer(UUID(tid)),
-                "authorization_endpoint": f"https://login.microsoftonline.com/{tid}/oauth2/v2.0/authorize",
-                "token_endpoint": f"https://login.microsoftonline.com/{tid}/oauth2/v2.0/token",
-                "jwks_uri": f"https://login.microsoftonline.com/{tid}/discovery/v2.0/keys",
-            },
-        )
-
-
-@dataclass
-class Env:
-    api: AdminApi
-    entra: FakeEntra
-    admin: dict[str, str]
 
 
 @pytest.fixture
 async def env(
     pg: PgInfo, redis_url: str, platform: Platform, make_admin: AdminFactory
 ) -> AsyncIterator[Env]:
-    async with custom_api(pg, redis_url, entra_platform_client_id=PLATFORM_ENTRA_APP) as api:
-        entra = FakeEntra()
-        api.app.state.entra_directory = EntraDirectory(
-            httpx.AsyncClient(transport=httpx.MockTransport(entra.handler))
-        )
-        yield Env(
-            api=api,
-            entra=entra,
-            admin=auth(platform, make_admin("PLATFORM_ADMIN", "SECURITY_ADMIN")),
-        )
-
-
-@dataclass
-class World:
-    tenant_id: str
-    tenant_key: str
-    domain: str
-    app: dict[str, Any]
-    entra_tid: str
-
-
-async def world(
-    env: Env, superuser: psycopg.Connection[Any], *, grant: bool = True, **app_body: Any
-) -> World:
-    """An ACTIVE tenant with an ACTIVE platform-app IdP, a verified domain, and an app."""
-    api, admin = env.api, env.admin
-    tenant_id = await new_tenant(api, admin)
-    idp = await active_idp(api, admin, tenant_id)
-    key = superuser.execute(
-        "SELECT tenant_key FROM central_iam.tenants WHERE id = %s", (tenant_id,)
-    ).fetchone()
-    domain = f"{uuid4().hex[:10]}.example.com"
-    superuser.execute(
-        "UPDATE central_iam.tenants SET status = 'ACTIVE' WHERE id = %s", (tenant_id,)
-    )
-    superuser.execute(
-        "INSERT INTO central_iam.tenant_domains (tenant_id, domain, verification_status, verified_at) "
-        "VALUES (%s, %s, 'VERIFIED', now())",
-        (tenant_id, domain),
-    )
-    if app_body.get("application_type") == "NATIVE":  # public client: no credential
-        app = await create(api, admin, **app_body)
-        activated = await set_status(api, admin, app["id"], "ACTIVE")
-        assert activated.status_code == 200, activated.text
-    else:
-        app = await active_app(api, admin, **app_body)
-    if grant:
-        granted = await api.client.put(
-            f"/iam/api/v1/admin/tenants/{tenant_id}/applications/{app['id']}",
-            json={},
-            headers=admin,
-        )
-        assert granted.status_code == 201, granted.text
-    assert key is not None
-    return World(tenant_id, key[0], domain, app, idp["entra_tenant_id"])
-
-
-def params(w: World, **changes: Any) -> dict[str, Any]:
-    base = {
-        "client_id": w.app["client_id"],
-        "redirect_uri": REDIRECT,
-        "response_type": "code",
-        "scope": "openid profile",
-        "state": "client-state-123",
-        "nonce": "client-nonce-456",
-        "code_challenge": CHALLENGE,
-        "code_challenge_method": "S256",
-    }
-    base.update(changes)
-    return {k: v for k, v in base.items() if v is not None}
-
-
-def query(response: httpx.Response) -> dict[str, str]:
-    return {k: v[0] for k, v in parse_qs(urlsplit(response.headers["location"]).query).items()}
-
-
-def txn_cookie(response: httpx.Response) -> str:
-    header = next(
-        h for h in response.headers.get_list("set-cookie") if h.startswith(TRANSACTION_COOKIE)
-    )
-    attrs = [a.strip().lower() for a in header.split(";")]
-    assert {"secure", "httponly", "samesite=lax", "path=/"} <= set(attrs)
-    assert not any(a.startswith("domain=") for a in attrs)  # __Host- rules
-    return header.split(";")[0].split("=", 1)[1]
+    admin = auth(platform, make_admin("PLATFORM_ADMIN", "SECURITY_ADMIN"))
+    async with oidc_env(pg, redis_url, admin) as environment:
+        yield environment
 
 
 # ---------------------------------------------------------------- before the redirect is trusted

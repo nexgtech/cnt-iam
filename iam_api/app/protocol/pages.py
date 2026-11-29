@@ -64,3 +64,35 @@ def organization_page(csrf_token: str, *, not_found: bool, status: int = 200) ->
         "<button type='submit'>Continue</button></form>",
         status,
     )
+
+
+def signed_in_page(
+    *,
+    display_name: str | None,
+    email: str | None,
+    principal_id: str,
+    assurance_level: str,
+    is_guest: bool,
+    jit_created: bool,
+) -> HTMLResponse:
+    """LOCAL ONLY: confirms the Entra sign-in was validated and mapped (Sprint 2 step 4).
+
+    Shows identifiers only, never tokens. Replaced by the SSO session (step 5) and
+    the authorization-code response (Sprint 3).
+    """
+    rows = [
+        ("Name", display_name or "-"),
+        ("Email (display only)", email or "-"),
+        ("Central IAM principal", principal_id),
+        ("Assurance", assurance_level),
+        ("Guest", "yes" if is_guest else "no"),
+        ("Membership", "created just now (JIT)" if jit_created else "existing"),
+    ]
+    table = "".join(f"<p><small>{escape(k)}</small><br>{escape(v)}</p>" for k, v in rows)
+    return _page(
+        "Sign-in verified",
+        "<h1>Entra sign-in verified</h1>"
+        "<p>Local development only. The SSO session and the return to the application "
+        "arrive in the next steps.</p>" + table,
+        200,
+    )
